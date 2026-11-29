@@ -41,6 +41,12 @@ def run_check(command, title, environment):
 
 
 def main():
+    if "--lan" in sys.argv[1:]:
+        sys.path.insert(0, str(PROJECT_DIR / "tests"))
+        from lan_smoke_test import main as lan_main
+
+        return lan_main(sys.argv[1:])
+
     environment = os.environ.copy()
     environment.setdefault("P2P_TEST_PORT", str(find_free_port_block()))
 
