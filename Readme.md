@@ -23,7 +23,7 @@ A Computer Networks project built with Python sockets and an application-layer r
 | Downloads | Up to four parallel chunk workers, alternate-source recovery and SHA-256 verification |
 | Dependencies | Python 3 and its standard library; no third-party packages required |
 
-**Latest recorded integration result:** passed on **29 November 2026**, covering 18 unit tests and the four-peer localhost workflow with a fifth late joiner. Selected CHAT, CHAT-ACK, catalog-ACK and CHUNK_DATA losses were deliberately injected and recovered. Four-machine LAN operation and other packet-loss patterns remain outstanding.
+**Latest recorded integration result:** passed on **29 November 2026**, covering 20 unit tests and a four-peer localhost workflow with a fifth late joiner. CHAT, JOIN, JOIN_ACK, HEARTBEAT, chunk requests/ACKs, catalog ACKs, and CHUNK_DATA loss were injected and recovered. A three-run localhost measurement summary is in [PROJECT_REPORT.md](PROJECT_REPORT.md).
 
 ## Quick start
 
@@ -195,13 +195,17 @@ The top-level checker runs the unit suite, chooses free consecutive UDP ports an
 
 | Recorded coverage | Result |
 |---|---|
-| Protocol, chat-session, placement and failover unit suite | 18 tests passed |
+| Protocol, chat-session, placement, failover and membership-boundary unit suite | 20 tests passed |
 | Four-peer membership and ordered chat | Passed |
+| Rapid concurrent joins and unique peer IDs | Passed |
+| Duplicate peer ID rejection and JOIN_ACK datagram-size boundary | Passed in unit tests; JOIN_ACK capped at 125 records |
 | Two 2.5 MB files indexed by each of five peers | Passed |
 | Replica placement without a complete-file owner | Passed |
 | Fifth-peer late-join rebalancing | Passed |
 | Deliberately dropped CHAT and CHAT ACK | Passed; ordered delivery and duplicate suppression held |
 | Deliberately dropped FILE_LIST_ACK, CHUNK_HASH_ACK and CHUNK_HAVE_ACK | Passed; sender retries recovered |
+| Deliberately dropped JOIN, JOIN_ACK and HEARTBEAT | Passed; JOIN retry and next heartbeat recovered |
+| Deliberately dropped CHUNK_REQUEST and CHUNK_ACK | Passed; request retry and data retransmission recovered |
 | Deliberately dropped CHUNK_DATA fragment and retransmission | Passed |
 | Simulated BUSY response | Passed |
 | Real outgoing chunk-send slot saturation and BUSY recovery | Passed |
@@ -209,21 +213,21 @@ The top-level checker runs the unit suite, chooses free consecutive UDP ports an
 | Multi-source download and full-file SHA-256 | Passed |
 | Source crash, download recovery, timeout removal and replica repair | Passed |
 
-The table summarizes the latest successful localhost run. It does not establish reliability across every loss pattern or real LAN deployment.
+The table summarizes successful localhost test runs. It does not establish reliability across every loss pattern or real LAN deployment.
 
 ### Saved localhost measurements
 
-The repository already contains these values in [integration_metrics.csv](output/integration_metrics.csv). They describe one recorded run, not general benchmarks.
+The latest values are in [integration_metrics.csv](output/integration_metrics.csv). Three scenario runs and the comparison graphs are in [performance_runs.csv](output/performance_runs.csv), [performance_runs.svg](output/performance_runs.svg), and [performance_runs.png](output/performance_runs.png). All scenario assertions passed; the first run's final CSV write was blocked by sandbox permissions, while the next two runs completed with `INTEGRATION TEST PASSED`. These are controlled localhost test runs, not general benchmarks.
 
 | Measurement | Recorded value |
 |---|---:|
-| Chat broadcast delivery | 1.107 seconds |
-| 2.5 MB multi-source download | 1.808 seconds |
-| Download throughput | 1.319 MiB/s |
-| Corrupt-replica fallback | 2.325 seconds |
-| Source-crash download recovery | 11.547 seconds |
+| Chat broadcast delivery (mean of 3) | 1.105 seconds |
+| 2.5 MB multi-source download (mean of 3) | 1.540 seconds |
+| Download throughput (mean of 3) | 1.554 MiB/s |
+| Corrupt-replica fallback (mean of 3) | 1.388 seconds |
+| Source-crash download recovery (mean of 3) | 9.866 seconds |
 
-These figures came from a localhost integration run with deliberate packet drops and a one-second upload-slot hold to exercise BUSY recovery. They are test-run measurements, not a performance benchmark. Repeatable multi-run measurements and report graphs remain to be prepared.
+All runs used localhost, selected packet drops, and a one-second upload-slot hold to exercise BUSY recovery. They are demonstration measurements, not a performance benchmark.
 
 ## Project documents
 
@@ -241,14 +245,16 @@ These figures came from a localhost integration run with deliberate packet drops
 | [tests/lan_smoke_test.py](tests/lan_smoke_test.py) | Opt-in multi-computer LAN/firewall smoke test |
 | [Debugging evidence](evidence/p2p_debug_outputs.pdf) | Terminal screenshots; successful integration evidence on pages 34–37 |
 | [Protocol design report](output/pdf/CN_A-3_P2P_Protocol_Design_Project_Aligned_v2.pdf) | Project-aligned protocol report |
+| [Project report](PROJECT_REPORT.md) | Design, verification results, measurements, limitations and submission status |
+| [Demo guide](DEMO_GUIDE.md) | Repeatable local demo steps and final checklist |
 
 Use `protocol_design.py` for the active implementation; the similarly named file containing a space is a separate legacy copy.
 
 ## Remaining work and limitations
 
-- [ ] Demonstrate the complete workflow on four actual participant machines and verify LAN/firewall behavior.
-- [ ] Simulate loss of JOIN, HEARTBEAT, CHUNK_REQUEST and CHUNK_ACK packets; current one-time loss coverage exercises CHAT, its ACK, catalog ACKs, and one CHUNK_DATA fragment on localhost.
-- [ ] Test simultaneous joins, peer-ID collisions, peer-list overflow and larger groups.
-- [ ] Collect repeated performance measurements, prepare graphs and finish submission/demo packaging.
+- [ ] Run the LAN smoke test on four separate computers; localhost tests cannot verify firewall or Wi-Fi reachability.
+- [ ] Extend large-group end-to-end testing beyond five peers; the suite checks placement with five IDs and the JOIN_ACK size cap as a unit boundary.
+- [ ] Capture fresh screenshots from the current successful integration run and append them to the evidence PDF.
+- [ ] Confirm the required report format and export the project report if the instructor requires PDF/Word.
 
 Join rebalancing retains surplus replicas, so extra stored chunks can accumulate and safe replica removal remains future work. Chat streams now rotate to a fresh session after the 16-bit packet sequence drains at 65,535 messages. Catalog and membership state are not persistent. Checksums and SHA-256 detect corruption; they do not provide encryption or authenticate peers.
