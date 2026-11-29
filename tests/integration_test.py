@@ -33,6 +33,7 @@ class Peer:
     def __init__(
         self, port, bootstrap, work_dir, store_dir,
         drop_first_chunk=False, force_busy_first_request=False,
+        drop_once=(), hold_first_send_seconds=None,
     ):
         args = [sys.executable, "-u", PEER_SCRIPT, str(port)]
         if bootstrap:
@@ -47,6 +48,12 @@ class Peer:
             environment["P2P_TEST_DROP_FIRST_CHUNK_DATA"] = "1"
         if force_busy_first_request:
             environment["P2P_TEST_BUSY_FIRST_CHUNK_REQUEST"] = "1"
+        if drop_once:
+            environment["P2P_TEST_DROP_ONCE"] = ",".join(drop_once)
+        if hold_first_send_seconds is not None:
+            environment["P2P_TEST_HOLD_FIRST_CHUNK_SEND_SECONDS"] = str(
+                hold_first_send_seconds
+            )
         self.port = port
         self.store_dir = os.path.join(store_dir, str(port))
         self.lines = []
@@ -261,11 +268,28 @@ def main():
         peers.append(Peer(
             BASE_PORT, None, work_dir, store_dir,
             drop_first_chunk=True, force_busy_first_request=True,
+            drop_once=("CHAT", "FILE_LIST_ACK", "CHUNK_HASH_ACK", "CHUNK_HAVE_ACK"),
+            hold_first_send_seconds=1.0,
         ))
         peers[0].wait_for(r"Peer is running", 10)
         for offset in (1, 2, 3):
             peers.append(
-                Peer(BASE_PORT + offset, f"localhost:{BASE_PORT}", work_dir, store_dir)
+                Peer(
+                    BASE_PORT + offset,
+                    f"localhost:{BASE_PORT}",
+                    work_dir,
+                    store_dir,
+                    drop_first_chunk=True,
+                    hold_first_send_seconds=1.0,
+                    drop_once=(
+                        "FILE_LIST_ACK",
+                        "CHUNK_HASH_ACK",
+                        "CHUNK_HAVE_ACK",
+                        "CHAT_ACK_SEND",
+                    )
+                    if offset == 2
+                    else ("FILE_LIST_ACK", "CHUNK_HASH_ACK", "CHUNK_HAVE_ACK"),
+                )
             )
             peers[-1].wait_for(r"Updated peer list", 10)
         time.sleep(5)  # let heartbeats spread the full membership view
@@ -280,6 +304,16 @@ def main():
         for peer in peers:
             displayed = [line for line in peer.output() if "hello from peer two" in line]
             check(len(displayed) <= 1, f"peer {peer.port} displayed the chat at most once")
+
+        check(
+            any(line == "P2P_TEST_DROPPED_ONCE:CHAT" for line in peers[0].output()),
+            "a deliberately dropped CHAT was retransmitted and delivered",
+        )
+        check(
+            any(line == "P2P_TEST_DROPPED_ONCE:CHAT_ACK_SEND" for line in peers[2].output())
+            and any(line == "P2P_TEST_CHAT_DUPLICATE_ACK" for line in peers[2].output()),
+            "a lost CHAT ACK caused a duplicate ACK without duplicate delivery",
+        )
 
         print("Checking every peer has the full membership view ...")
         for sender_index, sender in enumerate(peers):
@@ -311,11 +345,13 @@ def main():
 
         dropped = any(
             line.startswith("P2P_TEST_DROPPED_CHUNK_DATA:")
-            for line in peers[0].output()
+            for peer in peers[:4]
+            for line in peer.output()
         )
         retransmitted = any(
             line.startswith("P2P_TEST_CHUNK_RETRANSMIT:")
-            for line in peers[0].output()
+            for peer in peers[:4]
+            for line in peer.output()
         )
         check(dropped and retransmitted, "a deliberately dropped CHUNK_DATA fragment was retransmitted")
         forced_busy = any(
@@ -323,6 +359,30 @@ def main():
             for line in peers[0].output()
         )
         check(forced_busy, "a simulated BUSY reply was exercised during replication")
+        actual_busy = any(
+            line.startswith("P2P_TEST_REAL_BUSY:")
+            for peer in peers
+            for line in peer.output()
+        )
+        check(actual_busy, "concurrent uploads saturated a real chunk-send slot and recovered")
+
+        print("Checking catalog ACK retransmission ...")
+        for packet_name in ("FILE_LIST_ACK", "CHUNK_HASH_ACK", "CHUNK_HAVE_ACK"):
+            dropped = any(
+                f"P2P_TEST_DROPPED_ONCE:{packet_name}" in peer.output()
+                for peer in peers
+            )
+            retried = any(
+                f"P2P_TEST_RETRANSMIT:{packet_name.removesuffix('_ACK')}"
+                in line
+                for peer in peers
+                for line in peer.output()
+            )
+            check(
+                dropped and retried,
+                f"lost {packet_name} was recovered by sender retry "
+                f"(drop={dropped}, retry={retried})",
+            )
 
         print("Checking multi-source download ...")
         file_hashes = [file_entries[0][0], file_entries[2][0]]
@@ -382,8 +442,11 @@ def main():
             original_chunk = handle.read()
         with open(corrupt_path, "wb") as handle:
             handle.write(bytes([original_chunk[0] ^ 1]) + original_chunk[1:])
-        downloader.send(f"/test-prefer-owner {corrupt_owner_id}")
-        downloader.wait_for(rf"P2P_TEST_PREFERRED_OWNER_SET:{corrupt_owner_id}", 5)
+        downloader.send(f"/test-prefer-owner {corrupt_owner_id} {target_chunk}")
+        downloader.wait_for(
+            rf"P2P_TEST_PREFERRED_OWNER_SET:{corrupt_owner_id}:{target_chunk}",
+            5,
+        )
         corrupt_download_start = len(downloader.output())
         corrupt_started = time.monotonic()
         try:
