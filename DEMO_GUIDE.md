@@ -26,6 +26,7 @@ Type a chat message at any peer. On each of two peers, index a different file of
 - [x] Four-peer localhost test plus late joiner passes.
 - [x] Packet-loss, multi-source, corruption fallback, crash recovery, and replica repair scenarios pass on localhost.
 - [x] Three localhost measurement runs and comparison graph are recorded.
-- [ ] Run the LAN smoke test on four separate computers; follow the commands in [Readme.md](Readme.md).
+- [x] Three-computer LAN smoke test passed (bootstrap plus two peers).
+- [ ] Run the LAN smoke test on four separate computers to meet the physical-peer demo target; follow the commands in [Readme.md](Readme.md).
 - [ ] Capture current screenshots of successful test output and add them to the evidence PDF.
 - [ ] Confirm the instructor’s required report format and export this report to that format if needed.

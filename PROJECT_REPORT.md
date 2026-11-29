@@ -50,6 +50,8 @@ Across the three localhost runs, mean values were:
 
 ## Evidence and demo
 
-The existing [debug evidence PDF](evidence/p2p_debug_outputs.pdf) contains earlier terminal screenshots. The current run logs are captured in the integration-test output; attach fresh screenshots after running the latest checker if the evidence PDF must reflect this exact code.
+The [debug evidence PDF](evidence/p2p_debug_outputs.pdf) preserves earlier terminal screenshots and adds the 29 November three-computer LAN smoke-test output on page 38. The screenshot also retains the earlier failed attempt as troubleshooting history; the later attempt passed with two other peers.
+
+On 29 November 2026, the LAN smoke test passed on three separate computers: the bootstrap and two joining peers completed bidirectional UDP/chat checks. This verifies real Wi-Fi/firewall paths for those three machines, but does not yet meet the assignment's at-least-four-peer LAN demonstration target; a fourth physical peer remains outstanding.
 
 Follow [DEMO_GUIDE.md](DEMO_GUIDE.md) for a repeatable demonstration. The separate-machine LAN test remains a required final check.

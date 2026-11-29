@@ -25,6 +25,8 @@ A Computer Networks project built with Python sockets and an application-layer r
 
 **Latest recorded integration result:** passed on **29 November 2026**, covering 20 unit tests and a four-peer localhost workflow with a fifth late joiner. CHAT, JOIN, JOIN_ACK, HEARTBEAT, chunk requests/ACKs, catalog ACKs, and CHUNK_DATA loss were injected and recovered. A three-run localhost measurement summary is in [PROJECT_REPORT.md](PROJECT_REPORT.md).
 
+**Latest LAN smoke test:** passed on three separate computers (bootstrap plus two peers), confirming bidirectional UDP/chat through the active Wi-Fi/firewall setup. The assignment's four-peer minimum still needs a fourth physical computer on the LAN; the localhost integration test covers four peers and a fifth late joiner.
+
 ## Quick start
 
 ### 1. Get the project
@@ -91,7 +93,7 @@ Use your machines' actual addresses. Permit inbound UDP on each peer's chosen po
 
 ### Automated LAN/firewall smoke test
 
-Run this mode simultaneously on each of four computers. Give each computer a different `--name`, and use the same `--test-id` and `--expected-peers` on all of them. On the bootstrap computer, omit `--bootstrap`; on the other computers, use the bootstrap computer's reachable LAN address. Example (replace addresses and names):
+Run this mode simultaneously on every computer. Give each computer a different `--name`, and use the same `--test-id` and `--expected-peers` on all of them. `--expected-peers` includes the local peer. On the bootstrap computer, omit `--bootstrap`; on the other computers, use the bootstrap computer's reachable LAN address. Example for four computers (replace addresses and names):
 
 ```bash
 # Bootstrap computer
@@ -102,6 +104,13 @@ python integration_test.py --lan --port 5001 --name peer2 --test-id demo1 --expe
 ```
 
 Use distinct ports and names for the remaining computers. The mode starts a real peer, repeatedly sends a uniquely labelled group-chat message, and passes only after receiving messages from the expected other peers. This checks the actual UDP paths needed for peer joining and chat through the machines' current network/firewall setup. A timeout indicates that at least one peer could not complete the check; confirm all machines are on a mutually reachable LAN and that their firewalls allow inbound and outbound UDP on the selected ports. The test reports connectivity only and does not edit firewall settings. It does not test internet/NAT traversal.
+
+For PowerShell, `run_lan_test.ps1` wraps the same mode. Use `-ExpectedPeers 3` for three computers or `-ExpectedPeers 4` for the assignment's four-computer check, with the same value on every machine. Example:
+
+```powershell
+.\run_lan_test.ps1 -Role bootstrap -Name usman -IP 192.168.1.10 -Port 5000 -ExpectedPeers 4 -TestId demo1
+.\run_lan_test.ps1 -Role peer -Name peer2 -IP 192.168.1.11 -Port 5001 -Bootstrap 192.168.1.10:5000 -ExpectedPeers 4 -TestId demo1
+```
 
 ## Terminal commands
 
@@ -243,7 +252,7 @@ All runs used localhost, selected packet drops, and a one-second upload-slot hol
 | [tests/test_fixes.py](tests/test_fixes.py) | Unit regression tests |
 | [tests/integration_test.py](tests/integration_test.py) | Live multi-peer integration scenarios |
 | [tests/lan_smoke_test.py](tests/lan_smoke_test.py) | Opt-in multi-computer LAN/firewall smoke test |
-| [Debugging evidence](evidence/p2p_debug_outputs.pdf) | Terminal screenshots; successful integration evidence on pages 34–37 |
+| [Debugging evidence](evidence/p2p_debug_outputs.pdf) | Terminal screenshots; successful integration evidence on pages 34–37 and three-computer LAN smoke test on page 38 |
 | [Protocol design report](output/pdf/CN_A-3_P2P_Protocol_Design_Project_Aligned_v2.pdf) | Project-aligned protocol report |
 | [Project report](PROJECT_REPORT.md) | Design, verification results, measurements, limitations and submission status |
 | [Demo guide](DEMO_GUIDE.md) | Repeatable local demo steps and final checklist |
@@ -252,6 +261,7 @@ Use `protocol_design.py` for the active implementation; the similarly named file
 
 ## Remaining work and limitations
 
+- [x] Three-computer LAN smoke test passed for the bootstrap plus two peers; the fourth physical peer remains to be tested.
 - [ ] Run the LAN smoke test on four separate computers; localhost tests cannot verify firewall or Wi-Fi reachability.
 - [ ] Extend large-group end-to-end testing beyond five peers; the suite checks placement with five IDs and the JOIN_ACK size cap as a unit boundary.
 - [ ] Capture fresh screenshots from the current successful integration run and append them to the evidence PDF.
