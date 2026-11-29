@@ -138,6 +138,22 @@ class ChatSessionTests(unittest.TestCase):
         second = p2p_file.outgoing_chat_session(8)
         self.assertNotEqual(first, second)
 
+    def test_chat_sequence_rollover_waits_for_pending_acknowledgements(self):
+        key = (p2p_file.peer_id, 8)
+        first_session = p2p_file.outgoing_chat_session(8)
+        p2p_file.next_packet_sequence_by_peer[key] = p2p_file.PACKET_SEQUENCE_MAX + 1
+        p2p_file.next_chat_sequence_by_peer[key] = p2p_file.PACKET_SEQUENCE_MAX + 1
+
+        pending = {p2p_file.PACKET_SEQUENCE_MAX: object()}
+        self.assertFalse(p2p_file.rotate_chat_session_if_drained(8, pending))
+        self.assertEqual(p2p_file.outgoing_chat_session(8), first_session)
+
+        self.assertTrue(p2p_file.rotate_chat_session_if_drained(8, {}))
+        next_session = p2p_file.outgoing_chat_session(8)
+        self.assertNotEqual(next_session, first_session)
+        self.assertEqual(p2p_file.next_packet_sequence(8), 1)
+        self.assertEqual(p2p_file.next_chat_sequence(8), 1)
+
 
 class PlacementTests(unittest.TestCase):
     """FIX 8: bounded HRW placement terminates and never errors oddly."""

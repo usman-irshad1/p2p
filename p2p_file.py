@@ -69,8 +69,11 @@ outgoing_session_by_peer = {}
 receive_session_by_peer = {}
 retired_sessions_by_peer = {}
 test_preferred_owner_id = None
+test_preferred_chunk_index = None
 test_chunk_data_drop_used = False
 test_busy_reject_used = False
+test_chunk_send_hold_used = False
+test_dropped_packet_names = set()
 
 HEARTBEAT_INTERVAL = 2
 PEER_TIMEOUT = 6
@@ -139,6 +142,22 @@ def get_peer_rto(known_id):
     with rtt_lock:
         state = peer_rtt_state.get(known_id)
         return INITIAL_RTO if state is None else state["rto"]
+
+
+def test_drop_packet_once(packet_name):
+    """Drop one selected packet only when an integration test enables it."""
+    if os.environ.get("P2P_TEST_TRACE") != "1":
+        return False
+    requested = {
+        item.strip()
+        for item in os.environ.get("P2P_TEST_DROP_ONCE", "").split(",")
+        if item.strip()
+    }
+    if packet_name not in requested or packet_name in test_dropped_packet_names:
+        return False
+    test_dropped_packet_names.add(packet_name)
+    print(f"P2P_TEST_DROPPED_ONCE:{packet_name}", flush=True)
+    return True
 
 
 def update_peer_rtt(known_id, sample):
@@ -268,6 +287,26 @@ def next_chat_sequence(destination_peer_id):
             )
         next_chat_sequence_by_peer[key] = sequence + 1
         return sequence
+
+
+def rotate_chat_session_if_drained(destination_peer_id, pending_by_sequence):
+    """Start a fresh chat session after packet-sequence exhaustion is drained."""
+    key = (peer_id, destination_peer_id)
+    with sequence_lock:
+        if next_packet_sequence_by_peer.get(key, 1) <= PACKET_SEQUENCE_MAX:
+            return False
+        if pending_by_sequence:
+            return False
+
+        previous_session = outgoing_session_by_peer.get(key)
+        session_id = random.randint(1, 0xFFFFFFFF)
+        while session_id == previous_session:
+            session_id = random.randint(1, 0xFFFFFFFF)
+
+        outgoing_session_by_peer[key] = session_id
+        next_packet_sequence_by_peer[key] = 1
+        next_chat_sequence_by_peer[key] = 1
+        return True
 
 
 def expected_sequences_from(sender_peer_id):
@@ -1032,6 +1071,8 @@ def retry_chunk_hashes():
 
         for datagram, destination_addr in due_datagrams:
             try:
+                if os.environ.get("P2P_TEST_TRACE") == "1":
+                    print("P2P_TEST_RETRANSMIT:CHUNK_HASH", flush=True)
                 server.sendto(datagram, destination_addr)
             except OSError:
                 pass
@@ -1058,6 +1099,8 @@ def retry_file_lists():
 
         for datagram, destination_addr in due_datagrams:
             try:
+                if os.environ.get("P2P_TEST_TRACE") == "1":
+                    print("P2P_TEST_RETRANSMIT:FILE_LIST", flush=True)
                 server.sendto(datagram, destination_addr)
             except OSError:
                 pass
@@ -1084,6 +1127,8 @@ def retry_chunk_have():
 
         for datagram, destination_addr in due_datagrams:
             try:
+                if os.environ.get("P2P_TEST_TRACE") == "1":
+                    print("P2P_TEST_RETRANSMIT:CHUNK_HAVE", flush=True)
                 server.sendto(datagram, destination_addr)
             except OSError:
                 pass
@@ -1251,7 +1296,18 @@ def send_chunk_data_with_slot(
     length,
 ):
     """Run one reserved upload slot and release it on every exit path."""
+    global test_chunk_send_hold_used
     try:
+        if (
+            os.environ.get("P2P_TEST_TRACE") == "1"
+            and not test_chunk_send_hold_used
+            and os.environ.get("P2P_TEST_HOLD_FIRST_CHUNK_SEND_SECONDS")
+        ):
+            test_chunk_send_hold_used = True
+            hold_seconds = float(
+                os.environ["P2P_TEST_HOLD_FIRST_CHUNK_SEND_SECONDS"]
+            )
+            time.sleep(min(5.0, max(0.0, hold_seconds)))
         send_chunk_data(
             destination_id,
             destination_addr,
@@ -1649,6 +1705,7 @@ def download_file(file_id, destination_path):
     with a fresh owner snapshot, so a replica that appears later (repair) or
     a busy source can still finish the file.
     """
+    global test_preferred_chunk_index
     with file_catalog_lock:
         metadata = file_catalog_state.get(file_id)
         if metadata is None:
@@ -1709,7 +1766,14 @@ def download_file(file_id, destination_path):
                             for chunk_index in available
                             if len(owners_by_chunk[chunk_index]) == rarest_count
                         ]
-                        chunk_index = random.choice(rarest)
+                        if (
+                            test_preferred_chunk_index in rarest
+                            and test_preferred_owner_id is not None
+                        ):
+                            chunk_index = test_preferred_chunk_index
+                            test_preferred_chunk_index = None
+                        else:
+                            chunk_index = random.choice(rarest)
                         owner_order = tuple(
                             owner_id
                             for owner_id in sorted(
@@ -1898,10 +1962,23 @@ def chat_sender_once():
                     pending["sent_at"] = now
                     pending["retransmitted"] = True
                     pending["timeout"] = min(MAX_RTO, pending["timeout"] * 2)
+                    if os.environ.get("P2P_TEST_TRACE") == "1":
+                        print(
+                            f"P2P_TEST_RETRANSMIT:CHAT:{destination_id}:{pending['seq_no']}",
+                            flush=True,
+                        )
                     datagrams_to_send.append(pending["datagram"])
 
             queue_for_peer = outgoing_chat_queues.get(destination_id)
             while queue_for_peer and len(pending_by_sequence) < CHAT_WINDOW:
+                key = (peer_id, destination_id)
+                if next_packet_sequence_by_peer.get(key, 1) > PACKET_SEQUENCE_MAX:
+                    if not rotate_chat_session_if_drained(
+                        destination_id,
+                        pending_by_sequence,
+                    ):
+                        break
+
                 text = queue_for_peer.popleft()
                 session_id = outgoing_chat_session(destination_id)
                 packet_sequence = next_packet_sequence(destination_id)
@@ -1935,16 +2012,21 @@ def chat_sender_once():
 
 def chat_input():
     """Read chat lines and the small file-catalog commands from the terminal."""
-    global test_preferred_owner_id
+    global test_preferred_owner_id, test_preferred_chunk_index
     while True:
         try:
             text = input()
             if text == "/files":
                 show_file_catalog()
             elif text.startswith("/test-prefer-owner ") and os.environ.get("P2P_TEST_TRACE") == "1":
-                test_preferred_owner_id = int(text.split(maxsplit=1)[1])
+                command_parts = text.split()
+                test_preferred_owner_id = int(command_parts[1])
+                test_preferred_chunk_index = (
+                    int(command_parts[2]) if len(command_parts) > 2 else None
+                )
                 print(
-                    f"P2P_TEST_PREFERRED_OWNER_SET:{test_preferred_owner_id}",
+                    f"P2P_TEST_PREFERRED_OWNER_SET:{test_preferred_owner_id}"
+                    f":{test_preferred_chunk_index}",
                     flush=True,
                 )
             elif text.startswith("/index "):
@@ -2399,6 +2481,9 @@ def handle_protocol_chat_or_ack(message, addr):
             if destination_id != peer_id or not known_sender:
                 return True
 
+            if test_drop_packet_once("CHAT"):
+                return True
+
             status = classify_incoming_chat(
                 sender_id,
                 session_id,
@@ -2407,8 +2492,15 @@ def handle_protocol_chat_or_ack(message, addr):
             )
 
             if status in ("accepted", "duplicate"):
-                ack_datagram = protocol_design.make_ack_for_chat(message, peer_id)
-                server.sendto(ack_datagram, addr)
+                if status == "accepted" and test_drop_packet_once("CHAT_ACK_SEND"):
+                    # Test hook: deliver CHAT once, but lose its first ACK.
+                    pass
+                else:
+                    ack_datagram = protocol_design.make_ack_for_chat(message, peer_id)
+                    server.sendto(ack_datagram, addr)
+
+                if status == "duplicate" and os.environ.get("P2P_TEST_TRACE") == "1":
+                    print("P2P_TEST_CHAT_DUPLICATE_ACK", flush=True)
 
                 if status == "accepted":
                     print(
@@ -2431,6 +2523,9 @@ def handle_protocol_chat_or_ack(message, addr):
                 ),
                 None,
             )
+
+            if destination_id == peer_id and matching_peer is not None and test_drop_packet_once("ACK"):
+                return True
 
             if destination_id == peer_id and matching_peer is not None:
                 with chat_state_lock:
@@ -2588,7 +2683,8 @@ def handle_protocol_catalog(message, addr):
                         pending_replication_requests.discard(pending_request)
 
             for file_record in file_records:
-                send_file_list_ack(sender_id, addr, file_record[0])
+                if not test_drop_packet_once("FILE_LIST_ACK"):
+                    send_file_list_ack(sender_id, addr, file_record[0])
 
             print(
                 f"Received FILE_LIST from peer {sender_id}: "
@@ -2620,7 +2716,8 @@ def handle_protocol_catalog(message, addr):
                     pending_chunk_have.add((file_id, chunk_index, sender_id))
                     is_new = False
 
-            send_chunk_have_ack(sender_id, addr, file_id, chunk_index)
+            if not test_drop_packet_once("CHUNK_HAVE_ACK"):
+                send_chunk_have_ack(sender_id, addr, file_id, chunk_index)
 
             if is_new:
                 print(
@@ -2657,7 +2754,8 @@ def handle_protocol_catalog(message, addr):
                     owner_id,
                     owner_addr,
                 )
-            send_chunk_hash_ack(sender_id, addr, file_id, chunk_index)
+            if not test_drop_packet_once("CHUNK_HASH_ACK"):
+                send_chunk_hash_ack(sender_id, addr, file_id, chunk_index)
             rebalance_chunks_for_local_peer()
 
     except (ValueError, UnicodeDecodeError, KeyError) as error:
@@ -2849,6 +2947,12 @@ def handle_chunk_transfer(message, addr):
                         chunk_index,
                         protocol_design.CHUNK_NAK_REASONS["BUSY"],
                     )
+                    if os.environ.get("P2P_TEST_TRACE") == "1":
+                        print(
+                            f"P2P_TEST_REAL_BUSY:{sender_id}:"
+                            f"{file_id.hex()}:{chunk_index}",
+                            flush=True,
+                        )
                     return True
                 if os.environ.get("P2P_TEST_TRACE") == "1":
                     print(
