@@ -193,6 +193,54 @@ class FakeSocket:
         self.sent.append((datagram, addr))
 
 
+class MembershipBoundaryTests(unittest.TestCase):
+    """Membership allocation and datagram-size boundaries."""
+
+    def setUp(self):
+        self.saved = (
+            p2p_file.peer_id,
+            p2p_file.local_port,
+            p2p_file.advertise_ip,
+            p2p_file.server,
+            list(p2p_file.peers),
+        )
+        p2p_file.peer_id = 500
+        p2p_file.local_port = 5000
+        p2p_file.advertise_ip = "127.0.0.1"
+        p2p_file.server = FakeSocket()
+        with p2p_file.peer_lock:
+            p2p_file.peers[:] = []
+
+    def tearDown(self):
+        peer_id, local_port, advertise_ip, server, peers = self.saved
+        p2p_file.peer_id = peer_id
+        p2p_file.local_port = local_port
+        p2p_file.advertise_ip = advertise_ip
+        p2p_file.server = server
+        with p2p_file.peer_lock:
+            p2p_file.peers[:] = peers
+
+    def test_duplicate_peer_id_is_not_added_twice(self):
+        self.assertTrue(p2p_file.add_peer(7, ("127.0.0.1", 5001)))
+        self.assertFalse(p2p_file.add_peer(7, ("127.0.0.1", 5002)))
+        self.assertEqual(len(p2p_file.peer_snapshot()), 1)
+
+    def test_join_ack_peer_list_respects_udp_datagram_limit(self):
+        with p2p_file.peer_lock:
+            p2p_file.peers[:] = [
+                (peer_id, ("127.0.0.1", 10000 + peer_id))
+                for peer_id in range(1, 151)
+            ]
+
+        p2p_file.join_ack(("127.0.0.1", 6000), joining_id=999)
+
+        datagram, destination = p2p_file.server.sent[0]
+        self.assertEqual(destination, ("127.0.0.1", 6000))
+        self.assertLessEqual(len(datagram), pd.MAX_DATAGRAM_SIZE)
+        records = pd.check_datagram(datagram, show_output=False)
+        self.assertEqual(len(records), p2p_file.MAX_JOIN_ACK_PEERS)
+
+
 class FailoverTests(unittest.TestCase):
     """FIX 1: a silent owner must not stop the request to the next owner."""
 

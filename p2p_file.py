@@ -943,6 +943,10 @@ def send_chunk_ack(destination_id, destination_addr, file_id, chunk_index, fragm
         seq_no=0,
         payload=(file_id, chunk_index, cumulative_offset, bitmap),
     )
+    if test_drop_packet_once("CHUNK_ACK"):
+        return
+    if os.environ.get("P2P_TEST_TRACE") == "1" and "CHUNK_ACK" in test_dropped_packet_names:
+        print("P2P_TEST_RETRANSMIT:CHUNK_ACK", flush=True)
     server.sendto(datagram, destination_addr)
 
 
@@ -1500,6 +1504,14 @@ def request_chunk(
                         expected_size - start_offset,
                     ),
                 )
+                if test_drop_packet_once("CHUNK_REQUEST"):
+                    download_state["event"].wait(timeout)
+                    continue
+                if (
+                    os.environ.get("P2P_TEST_TRACE") == "1"
+                    and "CHUNK_REQUEST" in test_dropped_packet_names
+                ):
+                    print("P2P_TEST_RETRANSMIT:CHUNK_REQUEST", flush=True)
                 server.sendto(request_datagram, owner_addr)
                 download_state["event"].wait(timeout)
 
@@ -2124,6 +2136,10 @@ def join_ack(joiner_addr, joining_id):
         seq_no=0,
         payload=entries,
     )
+    if test_drop_packet_once("JOIN_ACK"):
+        return
+    if os.environ.get("P2P_TEST_TRACE") == "1" and "JOIN_ACK" in test_dropped_packet_names:
+        print("P2P_TEST_RETRANSMIT:JOIN_ACK", flush=True)
     server.sendto(datagram, joiner_addr)
 
 
@@ -2139,7 +2155,8 @@ def join(peer_id, bootstrap_addr):
         seq_no=0,
         payload=None,
     )
-    server.sendto(datagram, bootstrap_addr)
+    if not test_drop_packet_once("JOIN"):
+        server.sendto(datagram, bootstrap_addr)
     threading.Thread(
         target=retry_join,
         args=(datagram, bootstrap_addr),
@@ -2154,6 +2171,8 @@ def retry_join(datagram, bootstrap_addr):
         if joined_network:
             return
         try:
+            if os.environ.get("P2P_TEST_TRACE") == "1" and "JOIN" in test_dropped_packet_names:
+                print("P2P_TEST_RETRANSMIT:JOIN", flush=True)
             server.sendto(datagram, bootstrap_addr)
         except OSError:
             return
@@ -2216,6 +2235,10 @@ def heartbeat_once():
             payload=(peer_count, view_hash),
         )
         try:
+            if test_drop_packet_once("HEARTBEAT"):
+                continue
+            if os.environ.get("P2P_TEST_TRACE") == "1" and "HEARTBEAT" in test_dropped_packet_names:
+                print("P2P_TEST_RETRANSMIT:HEARTBEAT", flush=True)
             server.sendto(datagram, peer_addr)
         except OSError:
             pass

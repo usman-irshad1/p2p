@@ -268,11 +268,19 @@ def main():
         peers.append(Peer(
             BASE_PORT, None, work_dir, store_dir,
             drop_first_chunk=True, force_busy_first_request=True,
-            drop_once=("CHAT", "FILE_LIST_ACK", "CHUNK_HASH_ACK", "CHUNK_HAVE_ACK"),
+            drop_once=(
+                "CHAT", "JOIN_ACK", "HEARTBEAT", "FILE_LIST_ACK",
+                "CHUNK_HASH_ACK", "CHUNK_HAVE_ACK",
+            ),
             hold_first_send_seconds=1.0,
         ))
         peers[0].wait_for(r"Peer is running", 10)
         for offset in (1, 2, 3):
+            packet_drops = {
+                1: ("JOIN", "CHUNK_REQUEST", "FILE_LIST_ACK", "CHUNK_HASH_ACK", "CHUNK_HAVE_ACK"),
+                2: ("CHAT_ACK_SEND", "CHUNK_ACK", "FILE_LIST_ACK", "CHUNK_HASH_ACK", "CHUNK_HAVE_ACK"),
+                3: ("FILE_LIST_ACK", "CHUNK_HASH_ACK", "CHUNK_HAVE_ACK"),
+            }[offset]
             peers.append(
                 Peer(
                     BASE_PORT + offset,
@@ -281,18 +289,33 @@ def main():
                     store_dir,
                     drop_first_chunk=True,
                     hold_first_send_seconds=1.0,
-                    drop_once=(
-                        "FILE_LIST_ACK",
-                        "CHUNK_HASH_ACK",
-                        "CHUNK_HAVE_ACK",
-                        "CHAT_ACK_SEND",
-                    )
-                    if offset == 2
-                    else ("FILE_LIST_ACK", "CHUNK_HASH_ACK", "CHUNK_HAVE_ACK"),
+                    drop_once=packet_drops,
                 )
             )
-            peers[-1].wait_for(r"Updated peer list", 10)
+        for peer in peers[1:]:
+            peer.wait_for(r"Updated peer list", 15)
         time.sleep(5)  # let heartbeats spread the full membership view
+
+        assigned_ids = [
+            int(peer.wait_for(r"P2P_TEST_ASSIGNED_ID:(\d+)", 10).group(1))
+            for peer in peers
+        ]
+        check(len(set(assigned_ids)) == len(peers), "simultaneous joins received unique peer IDs")
+        check(
+            any("P2P_TEST_DROPPED_ONCE:JOIN" in line for line in peers[1].output())
+            and any("P2P_TEST_RETRANSMIT:JOIN" in line for line in peers[1].output()),
+            "a dropped JOIN was retried successfully",
+        )
+        check(
+            any("P2P_TEST_DROPPED_ONCE:JOIN_ACK" in line for line in peers[0].output())
+            and any("P2P_TEST_RETRANSMIT:JOIN_ACK" in line for line in peers[0].output()),
+            "a dropped JOIN_ACK was recovered by the repeated JOIN",
+        )
+        check(
+            any("P2P_TEST_DROPPED_ONCE:HEARTBEAT" in line for line in peers[0].output())
+            and any("P2P_TEST_RETRANSMIT:HEARTBEAT" in line for line in peers[0].output()),
+            "a dropped HEARTBEAT was followed by a later heartbeat",
+        )
 
         print("Checking group chat ...")
         chat_started = time.monotonic()
@@ -383,6 +406,17 @@ def main():
                 f"lost {packet_name} was recovered by sender retry "
                 f"(drop={dropped}, retry={retried})",
             )
+
+        check(
+            any("P2P_TEST_DROPPED_ONCE:CHUNK_REQUEST" in line for line in peers[1].output())
+            and any("P2P_TEST_RETRANSMIT:CHUNK_REQUEST" in line for line in peers[1].output()),
+            "a dropped CHUNK_REQUEST was retried",
+        )
+        check(
+            any("P2P_TEST_DROPPED_ONCE:CHUNK_ACK" in line for peer in peers for line in peer.output())
+            and any("P2P_TEST_RETRANSMIT:CHUNK_ACK" in line for peer in peers for line in peer.output()),
+            "a dropped CHUNK_ACK was recovered by retransmitted data",
+        )
 
         print("Checking multi-source download ...")
         file_hashes = [file_entries[0][0], file_entries[2][0]]
