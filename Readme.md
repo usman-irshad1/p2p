@@ -23,7 +23,7 @@ A Computer Networks project built with Python sockets and an application-layer r
 | Downloads | Up to four parallel chunk workers, alternate-source recovery and SHA-256 verification |
 | Dependencies | Python 3 and its standard library; no third-party packages required |
 
-**Latest recorded integration result:** passed on **25 November 2026**, covering four initial localhost peers and a fifth late joiner. This is a local demonstration; four-machine LAN operation and broad packet-loss testing remain outstanding.
+**Latest recorded integration result:** passed on **29 November 2026**, covering 18 unit tests and the four-peer localhost workflow with a fifth late joiner. Selected CHAT, CHAT-ACK, catalog-ACK and CHUNK_DATA losses were deliberately injected and recovered. Four-machine LAN operation and other packet-loss patterns remain outstanding.
 
 ## Quick start
 
@@ -88,6 +88,20 @@ python p2p_file.py 5001 192.168.1.10:5000 --ip 192.168.1.11
 ```
 
 Use your machines' actual addresses. Permit inbound UDP on each peer's chosen port in the host firewall. The program binds to `0.0.0.0` and can detect its advertised address; `--ip` overrides that choice. Loopback (`127.0.0.1`) connects only peers on the same computer. NAT traversal is not implemented.
+
+### Automated LAN/firewall smoke test
+
+Run this mode simultaneously on each of four computers. Give each computer a different `--name`, and use the same `--test-id` and `--expected-peers` on all of them. On the bootstrap computer, omit `--bootstrap`; on the other computers, use the bootstrap computer's reachable LAN address. Example (replace addresses and names):
+
+```bash
+# Bootstrap computer
+python integration_test.py --lan --port 5000 --name peer1 --test-id demo1 --expected-peers 4 --ip 192.168.1.10
+
+# Run on each of the other three computers
+python integration_test.py --lan --port 5001 --name peer2 --test-id demo1 --expected-peers 4 --bootstrap 192.168.1.10:5000 --ip 192.168.1.11
+```
+
+Use distinct ports and names for the remaining computers. The mode starts a real peer, repeatedly sends a uniquely labelled group-chat message, and passes only after receiving messages from the expected other peers. This checks the actual UDP paths needed for peer joining and chat through the machines' current network/firewall setup. A timeout indicates that at least one peer could not complete the check; confirm all machines are on a mutually reachable LAN and that their firewalls allow inbound and outbound UDP on the selected ports. The test reports connectivity only and does not edit firewall settings. It does not test internet/NAT traversal.
 
 ## Terminal commands
 
@@ -181,18 +195,21 @@ The top-level checker runs the unit suite, chooses free consecutive UDP ports an
 
 | Recorded coverage | Result |
 |---|---|
-| Protocol, chat-session, placement and failover unit suite | 17 tests passed |
+| Protocol, chat-session, placement and failover unit suite | 18 tests passed |
 | Four-peer membership and ordered chat | Passed |
 | Two 2.5 MB files indexed by each of five peers | Passed |
 | Replica placement without a complete-file owner | Passed |
 | Fifth-peer late-join rebalancing | Passed |
+| Deliberately dropped CHAT and CHAT ACK | Passed; ordered delivery and duplicate suppression held |
+| Deliberately dropped FILE_LIST_ACK, CHUNK_HASH_ACK and CHUNK_HAVE_ACK | Passed; sender retries recovered |
 | Deliberately dropped CHUNK_DATA fragment and retransmission | Passed |
 | Simulated BUSY response | Passed |
+| Real outgoing chunk-send slot saturation and BUSY recovery | Passed |
 | Corrupt stored chunk and fallback to a valid replica | Passed |
 | Multi-source download and full-file SHA-256 | Passed |
 | Source crash, download recovery, timeout removal and replica repair | Passed |
 
-The table summarizes the recorded successful integration run and its evidence. It does not establish reliability across every loss pattern or real LAN deployment.
+The table summarizes the latest successful localhost run. It does not establish reliability across every loss pattern or real LAN deployment.
 
 ### Saved localhost measurements
 
@@ -200,13 +217,13 @@ The repository already contains these values in [integration_metrics.csv](output
 
 | Measurement | Recorded value |
 |---|---:|
-| Chat broadcast delivery | 0.101 seconds |
-| 2.5 MB multi-source download | 1.706 seconds |
-| Download throughput | 1.397 MiB/s |
-| Corrupt-replica fallback | 1.524 seconds |
-| Source-crash download recovery | 8.087 seconds |
+| Chat broadcast delivery | 1.107 seconds |
+| 2.5 MB multi-source download | 1.808 seconds |
+| Download throughput | 1.319 MiB/s |
+| Corrupt-replica fallback | 2.325 seconds |
+| Source-crash download recovery | 11.547 seconds |
 
-Repeatable multi-run measurements and report graphs remain to be prepared.
+These figures came from a localhost integration run with deliberate packet drops and a one-second upload-slot hold to exercise BUSY recovery. They are test-run measurements, not a performance benchmark. Repeatable multi-run measurements and report graphs remain to be prepared.
 
 ## Project documents
 
@@ -221,6 +238,7 @@ Repeatable multi-run measurements and report graphs remain to be prepared.
 | [FIXES.md](FIXES.md) | Fix history and known implementation limitations |
 | [tests/test_fixes.py](tests/test_fixes.py) | Unit regression tests |
 | [tests/integration_test.py](tests/integration_test.py) | Live multi-peer integration scenarios |
+| [tests/lan_smoke_test.py](tests/lan_smoke_test.py) | Opt-in multi-computer LAN/firewall smoke test |
 | [Debugging evidence](evidence/p2p_debug_outputs.pdf) | Terminal screenshots; successful integration evidence on pages 34–37 |
 | [Protocol design report](output/pdf/CN_A-3_P2P_Protocol_Design_Project_Aligned_v2.pdf) | Project-aligned protocol report |
 
@@ -229,9 +247,8 @@ Use `protocol_design.py` for the active implementation; the similarly named file
 ## Remaining work and limitations
 
 - [ ] Demonstrate the complete workflow on four actual participant machines and verify LAN/firewall behavior.
-- [ ] Simulate loss of FILE_LIST, CHUNK_HASH and CHUNK_HAVE packets and their acknowledgements. Current deliberate loss coverage targets CHUNK_DATA.
+- [ ] Simulate loss of JOIN, HEARTBEAT, CHUNK_REQUEST and CHUNK_ACK packets; current one-time loss coverage exercises CHAT, its ACK, catalog ACKs, and one CHUNK_DATA fragment on localhost.
 - [ ] Test simultaneous joins, peer-ID collisions, peer-list overflow and larger groups.
-- [ ] Exercise real outgoing-transfer-slot saturation in addition to the simulated BUSY response.
 - [ ] Collect repeated performance measurements, prepare graphs and finish submission/demo packaging.
 
-Join rebalancing retains surplus replicas; safe removal of extra copies is not implemented. Chat sequence counters do not wrap: a stream stops after 65,535 messages to one recipient. Catalog and membership state are not persistent. Checksums and SHA-256 detect corruption; they do not provide encryption or authenticate peers.
+Join rebalancing retains surplus replicas, so extra stored chunks can accumulate and safe replica removal remains future work. Chat streams now rotate to a fresh session after the 16-bit packet sequence drains at 65,535 messages. Catalog and membership state are not persistent. Checksums and SHA-256 detect corruption; they do not provide encryption or authenticate peers.
