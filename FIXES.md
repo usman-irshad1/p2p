@@ -233,9 +233,9 @@ The archive's original review reports running both test suites on Windows with P
 
 ## Known limitations (not fixed)
 
-- **Peer ID collisions:** two bootstrap peers that accept joins at the same moment can hand out the same random ID. Nothing detects this.
+- **Peer ID collision recovery:** IDs are selected from each peer's local view, and duplicate insertion is rejected. A conflicting ID learned from a split membership view has no group-wide renegotiation procedure.
 - **Slow recovery from a lost chat message:** the receiver rejects chat messages that arrive early instead of buffering them. One lost message makes the up to seven messages behind it wait for their own timeouts. Ordering is still correct.
 - **Chat gap recovery is timeout-based:** the receiver discards out-of-order CHAT packets rather than buffering them. The sender retransmits missing packets; ordering is preserved but delivery behind a gap can be delayed.
 - **Discovery needs a bootstrap address:** there is no LAN broadcast or multicast; the address must be given by hand.
 - **Extra replicas are kept:** copies left over from join rebalancing are never deleted.
-- **Not yet tested:** runs across separate machines and real LAN/firewall behavior. The integration suite simulates one-time loss of CHAT, CHAT ACK, FILE_LIST_ACK, CHUNK_HASH_ACK, CHUNK_HAVE_ACK, and a CHUNK_DATA fragment on localhost.
+- **Not yet tested:** runs across separate machines and real LAN/firewall behavior. The integration suite simulates one-time loss of CHAT, CHAT ACK, JOIN, JOIN_ACK, HEARTBEAT, CHUNK_REQUEST, CHUNK_ACK, catalog ACKs, and a CHUNK_DATA fragment on localhost.

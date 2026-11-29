@@ -334,22 +334,22 @@ Limitations: initial placement runs when `/index` is issued and needs three know
 
 ### Remaining implementation and verification
 
-- Live membership packets use the binary packet layouts documented above. Packet loss, simultaneous join, and peer-list overflow cases still need verification; a JOIN_ACK peer list is currently limited to one datagram.
+- Live membership packets use the binary packet layouts documented above. Localhost tests now cover rapid concurrent joins, unique assignments, dropped JOIN/JOIN_ACK/HEARTBEAT, duplicate-ID insertion rejection, and the peer-list size boundary. A JOIN_ACK peer list is currently limited to one datagram.
 - Flags and multi-group semantics are not defined for version 2; unused flag bits must stay zero.
 - A peer advertises the local address it uses to reach its bootstrap (or the `--ip` value), and a receiver of JOIN_ACK uses the responder's real UDP source address. Runs across separate machines still need network testing.
-- Selected packet-loss simulation and intentional integrity-failure behavior passed in the localhost integration test. Loss of membership and CHUNK_ACK packets and cross-machine behavior still require verification.
+- Selected packet-loss simulation and intentional integrity-failure behavior passed in the localhost integration test, including JOIN, JOIN_ACK, HEARTBEAT, CHUNK_REQUEST, CHUNK_ACK, selected catalog ACKs, CHAT, and CHUNK_DATA. Cross-machine behavior still requires verification.
 
 ## 8. Remaining protocol and project checklist
 
 - [x] Document header field semantics, checksum behavior, broadcast ID 65535, unassigned ID 0, exact ACKs, sequence exhaustion, and current retry rules.
-- [x] Integrate binary JOIN, JOIN_ACK, NEW_PEER, LEAVE, HEARTBEAT, and PEER_LIST_REQ handlers; four-peer localhost membership was exercised. Loss and simultaneous-join cases remain unverified.
+- [x] Integrate binary JOIN, JOIN_ACK, NEW_PEER, LEAVE, HEARTBEAT, and PEER_LIST_REQ handlers; four-peer localhost membership and selected membership loss cases were exercised.
 - [x] Document current JOIN, CHAT, file-transfer, LEAVE, and HEARTBEAT flows.
 - [x] Add encoders and parsers for the packet types currently used by chat and file transfer, including ranged CHUNK_REQUEST and PEER_LIST_REQ.
 - [x] Validate packet length and checksum before the live handlers accept a packet.
 - [ ] Add a round-trip test vector for every packet type and malformed-packet checks.
 - [x] Run file placement/download with four peers, multiple sources, and a stopped chunk source; record the integration output and repeat from `python integration_test.py`.
-- [x] Simulate selected CHAT, CHAT-ACK, catalog-ACK, and CHUNK_DATA loss plus corrupt-chunk fallback; record the integration results.
-- [ ] Test membership and CHUNK_ACK loss, simultaneous joins, peer-list overflow, and a real multi-machine LAN.
+- [x] Simulate selected CHAT, JOIN, HEARTBEAT, CHUNK_REQUEST, CHUNK_ACK, catalog-ACK, and CHUNK_DATA loss plus corrupt-chunk fallback; record the integration results.
+- [ ] Test a real multi-machine LAN and substantially larger live groups.
 
 ## 9. Versioning rule
 
