@@ -24,9 +24,9 @@ The current receiver uses `recvfrom(1024)`. Version 2 therefore limits the compl
 
 ## 3. Sequence numbers
 
-The header `seq_no` is a 16-bit counter for CHAT datagrams sent in one direction between two peers. It is separate from the 32-bit `chat_sequence` in the payload. Both counters start at 1 for a sender's session with one recipient. They are per recipient and do not wrap. Other version 2 packet types use zero for both header sequence fields.
+The header `seq_no` is a 16-bit counter for CHAT datagrams sent in one direction between two peers. It is separate from the 32-bit `chat_sequence` in the payload. Both counters start at 1 for a sender's session with one recipient. Neither counter wraps within a session. Before the next packet sequence would exceed 65,535, the sender waits for all pending CHATs to be acknowledged, starts a new session ID, and resets both counters to 1. Other version 2 packet types use zero for both header sequence fields.
 
-Neither counter wraps. Each stream has a random nonzero `session_id`. When a sender removes a recipient, it discards its outgoing stream; a later stream to the same peer gets a new session ID and starts both counters at 1. A receiver keeps its expected counters per sender and session ID, even when it removes the sender, and resets them only when a new session ID arrives. A datagram from a session the receiver has already replaced is discarded. This prevents the two failures of version 1, where a one-sided timeout either blocked a stream permanently or ACKed new messages as duplicates without displaying them.
+Each stream has a random nonzero `session_id`. When a sender removes a recipient, it discards its outgoing stream; a later stream to the same peer gets a new session ID and starts both counters at 1. The same session rotation occurs after the old stream drains at packet-sequence exhaustion. A receiver keeps its expected counters per sender and session ID, even when it removes the sender, and resets them only when a new session ID arrives. A datagram from a session the receiver has already replaced is discarded. This prevents the two failures of version 1, where a one-sided timeout either blocked a stream permanently or ACKed new messages as duplicates without displaying them.
 
 ## 4. ACK format and meaning
 

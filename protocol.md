@@ -1,6 +1,6 @@
 # P2P UDP Group Chat and File Sharing Protocol
 
-**Status:** Version 2 implementation specification. Version 2 adds a 32-bit session ID to CHAT (see FIXES.md, fix 5); every other packet layout is unchanged from version 1. A peer rejects datagrams that carry any other version. A four-peer live run (chat, two 2.5 MB files, multi-source download, a source crash during a download, and re-replication) passes in `tests/integration_test.py`; packet-loss behavior still needs a lossy-network test.
+**Status:** Version 2 implementation specification. Version 2 adds a 32-bit session ID to CHAT (see FIXES.md, fix 5); every other packet layout is unchanged from version 1. A peer rejects datagrams that carry any other version. The localhost integration suite passes for four peers and a late joiner, including selected CHAT, CHAT-ACK, catalog-ACK and CHUNK_DATA loss injection. This does not replace testing on a lossy network or across separate LAN computers.
 
 ## 1. Purpose and network model
 
@@ -132,7 +132,7 @@ uint32 chat_sequence
 remaining bytes: UTF-8 chat text
 ```
 
-The header's 16-bit `seq_no` is the reliable packet sequence for one sender-recipient CHAT stream and is matched exactly by the ACK's `ack_no`. The 32-bit `chat_sequence` in the payload orders that sender's chat messages for the same recipient. `session_id` is a nonzero random value the sender chooses when it starts a stream to a recipient; when the sender removes that recipient, it discards the stream and uses a new session ID next time. Within a session, both counters begin at 1 and do not wrap. A receiver keeps its expected counters per sender and session: a new session ID resets them to 1, and datagrams from a session it has already replaced are discarded. With the 8-byte prefix, chat text is limited to 996 UTF-8 bytes. Membership and file packets set both header sequence fields to zero.
+The header's 16-bit `seq_no` is the reliable packet sequence for one sender-recipient CHAT stream and is matched exactly by the ACK's `ack_no`. The 32-bit `chat_sequence` in the payload orders that sender's chat messages for the same recipient. `session_id` is a nonzero random value the sender chooses when it starts a stream to a recipient; when the sender removes that recipient, it discards the stream and uses a new session ID next time. Both counters begin at 1 and do not wrap within a session. Before allocating a packet sequence beyond 65,535, the sender waits for all outstanding CHAT packets to be acknowledged, selects a fresh session ID, and resets both counters to 1. A receiver keeps its expected counters per sender and session: a new session ID resets them to 1, and datagrams from a session it has already replaced are discarded. With the 8-byte prefix, chat text is limited to 996 UTF-8 bytes. Membership and file packets set both header sequence fields to zero.
 
 ### CHUNK_REQUEST and CHUNK_HAVE (types 2 and 9)
 
@@ -188,7 +188,7 @@ uint32 chunk_index
 uint8 reason
 ```
 
-Reason codes are `1 = NOT_STORED`, `2 = BUSY`, and `3 = HASH_MISMATCH`. Header `seq_no` and `ack_no` are zero. It tells the requester that the selected owner cannot provide this chunk or the data failed integrity checking, so the requester proceeds to another known owner. CHUNK_NAK is not retransmitted. The live handler sends NOT_STORED for unavailable chunks, BUSY when all four outgoing chunk-transfer slots are occupied, and HASH_MISMATCH when a received chunk digest differs from the catalog.
+Reason codes are `1 = NOT_STORED`, `2 = BUSY`, and `3 = HASH_MISMATCH`. Header `seq_no` and `ack_no` are zero. It tells the requester that the selected owner cannot provide this chunk or the data failed integrity checking, so the requester proceeds to another known owner. CHUNK_NAK is not retransmitted. The live handler sends NOT_STORED for unavailable chunks, BUSY when the single outgoing chunk-transfer slot is occupied, and HASH_MISMATCH when a received chunk digest differs from the catalog.
 
 ### CHUNK_HASH (type 14) - expected digest for one chunk
 
@@ -276,9 +276,9 @@ Implemented reliable-chat behavior:
 4. The receiver ignores duplicate packets for delivery but sends the ACK again.
 5. For ordered chat delivery, the receiver accepts only the next expected chat sequence. It discards a future message without ACK; retrying the missing packet allows the receiver to progress.
 
-The per-peer CHAT window is eight datagrams. Per-peer SRTT and RTTVAR are updated from ACKs for packets that were not retransmitted; RTO is clamped to 0.2–3 seconds and doubles on retransmission up to 3 seconds. CHAT packets are retried until acknowledged or that peer is removed. Packet and chat sequence counters start at 1 and do not wrap; when a counter reaches its field limit, the sender must establish a new peer session. ACK packets are not acknowledged.
+The per-peer CHAT window is eight datagrams. Per-peer SRTT and RTTVAR are updated from ACKs for packets that were not retransmitted; RTO is clamped to 0.2–3 seconds and doubles on retransmission up to 3 seconds. CHAT packets are retried until acknowledged or that peer is removed. Packet and chat sequence counters start at 1; before the 16-bit packet sequence is exhausted, the sender drains the pending window, starts a fresh session ID, and resets both counters. ACK packets are not acknowledged.
 
-For chunk transfer, CHUNK_ACK is a separate selective acknowledgement keyed by `(file_id, chunk_index)`. Its cumulative offset and 32-bit fragment bitmap report received byte ranges; it does not use the header's exact `ack_no`. A sender keeps at most 32 fragments outstanding for a chunk and resends only missing fragments using the current peer RTO, for up to five rounds per window. If the requested owner lacks the bytes, it sends CHUNK_NAK with NOT_STORED and the requester tries its next known owner. Source-crash failover was exercised by the four-peer integration test; packet-loss behavior still needs a lossy-network test.
+For chunk transfer, CHUNK_ACK is a separate selective acknowledgement keyed by `(file_id, chunk_index)`. Its cumulative offset and 32-bit fragment bitmap report received byte ranges; it does not use the header's exact `ack_no`. A sender keeps at most 32 fragments outstanding for a chunk and resends only missing fragments using the current peer RTO, for up to five rounds per window. If the requested owner lacks the bytes, it sends CHUNK_NAK with NOT_STORED and the requester tries its next known owner. The integration test drops one CHUNK_DATA fragment and observes retransmission; systematic CHUNK_ACK loss still needs a targeted test.
 
 ## 6. Message flows
 
@@ -307,7 +307,7 @@ Current status: binary CHAT and ACK are used by the live P2P program with per-pe
 
 ### File transfer
 
-Current basic flow: after at least three peers are known, `/index <path>` hashes a file, divides it into 256 KiB chunks, uses bounded HRW hashing to select two owners per chunk, advertises metadata/ownership, and sends REPLICATE_REQ to remote owners. The indexer keeps each REPLICATE_REQ and resends it every 2 seconds, up to 10 times, until that owner's CHUNK_HAVE arrives or the owner is removed. A peer declines a replica that would give it every chunk of a file. A destination requests its chunk, reassembles CHUNK_DATA, stores it, and announces CHUNK_HAVE. The source removes its temporary chunk copy after both assigned peers report ownership. A requester uses `/download <file_id_hex> [output_path]`; a sliding pool keeps up to four chunk downloads active, prefers chunks with fewer owners, and plans at most two concurrent chunk downloads per source. It sends ranged requests, resumes from the first missing byte, fails over after three per-peer RTOs without progress (each new owner gets its own three-RTO budget), retries a failed chunk up to three times with a fresh owner list, rebuilds the file, and verifies its SHA-256 against the file ID.
+Current basic flow: after at least three peers are known, `/index <path>` hashes a file, divides it into 256 KiB chunks, uses bounded HRW hashing to select two owners per chunk, advertises metadata/ownership, and sends REPLICATE_REQ to remote owners. The indexer keeps each REPLICATE_REQ and resends it every 2 seconds, up to 10 times, until that owner's CHUNK_HAVE arrives or the owner is removed. A peer declines a replica that would give it every chunk of a file. A destination requests its chunk, reassembles CHUNK_DATA, stores it, and announces CHUNK_HAVE. The source removes its temporary chunk copy after both assigned peers report ownership. A requester uses `/download <file_id_hex> [output_path]`; a sliding pool keeps up to four chunk downloads active, prefers chunks with fewer owners, and plans at most two concurrent chunk downloads per source. It sends ranged requests, resumes from the first missing byte, fails over after three per-peer RTOs without progress (each new owner gets its own three-RTO budget), retries a failed chunk up to three times with a fresh owner list, rebuilds the file, and verifies its SHA-256 against the file ID. Local integration verifies real outgoing-slot saturation returns BUSY and the download path recovers.
 
 Peers exchange one CHUNK_HASH digest per cataloged chunk. For each requested chunk, the source sends CHUNK_DATA in windows of up to 32 fragments. The receiver sends CHUNK_ACK with cumulative progress and a bitmap of later received fragments. After waiting one full peer RTO (or until the whole window is acknowledged), the source retransmits only unacknowledged fragments, for at most five send rounds per window; if a window remains incomplete, the requester can resume with another owner after three RTOs without progress. After reassembly, the receiver checks the chunk digest before storing it. A mismatch produces CHUNK_NAK/HASH_MISMATCH; an unavailable chunk produces CHUNK_NAK/NOT_STORED. In either case, the requester tries its next advertised owner. Source-crash failover was exercised; packet-loss and intentional hash-mismatch behavior still need targeted tests.
 
@@ -315,7 +315,7 @@ After a graceful LEAVE or heartbeat timeout, each peer removes the departed owne
 
 When a peer joins, it uses the current peer IDs and bounded HRW placement algorithm to find chunks assigned to it. Existing owners send `FILE_LIST`, `CHUNK_HASH`, and `CHUNK_HAVE`; the joining peer waits for each expected digest, requests its missing assigned chunks with ranged `CHUNK_REQUEST`, verifies and stores the data, and announces ownership with `CHUNK_HAVE`.
 
-Limitations: initial placement runs when `/index` is issued and needs three known peers and at least two chunks. Join rebalancing adds the joining peer's assigned copies but retains older replicas, so extras can remain. Four-peer placement, multi-source download, source-crash failover, and re-replication passed the supplied localhost integration test. Packet-loss simulation, saturated-source BUSY failover, and live hash-mismatch fallback still need targeted tests; safe removal of surplus replicas is not implemented.
+Limitations: initial placement runs when `/index` is issued and needs three known peers and at least two chunks. Join rebalancing adds the joining peer's assigned copies but retains older replicas, so extras can remain. Four-peer placement, multi-source download, source-crash failover, re-replication, one-time CHAT/catalog ACK/data-fragment loss, real outgoing-slot BUSY, and corrupt-chunk fallback passed the supplied localhost integration test. Packet-loss cases not explicitly listed still need targeted tests; safe removal of surplus replicas is not implemented.
 
 ## 7. Current implementation inventory
 
@@ -323,11 +323,11 @@ Limitations: initial placement runs when `/index` is issued and needs three know
 
 - 20-byte binary header format and packet type mapping through type 18.
 - Payload encoders/parsers for CHAT, CHUNK_REQUEST, ACK, JOIN_ACK, PEER_LIST_REQ, CHUNK_DATA, FILE_LIST, FILE_LIST_ACK, CHUNK_HAVE, CHUNK_HAVE_ACK, REPLICATE_REQ, CHUNK_ACK, CHUNK_NAK, CHUNK_HASH, and CHUNK_HASH_ACK.
-- FILE_LIST records, CHUNK_HASH digests, and CHUNK_HAVE announcements are acknowledged and retried up to five times when their matching ACK is missing. These recovery paths still need live packet-loss verification.
+- FILE_LIST records, CHUNK_HASH digests, and CHUNK_HAVE announcements are acknowledged and retried up to five times when their matching ACK is missing. The localhost integration test deliberately drops one of each ACK type and verifies a sender retry recovers it.
 - File SHA-256 helper and a local two-fragment CHUNK_DATA reassembly demonstration.
 - In-memory FILE_LIST/CHUNK_HAVE catalog exchange, REPLICATE_REQ placement, and on-disk chunk store.
 - Basic live ranged CHUNK_REQUEST/CHUNK_DATA transfer, an adaptive sliding download pool of up to four chunks, request retries/failover, and whole-file SHA-256 verification.
-- Chunk serving is limited to four concurrent outgoing transfers; excess requests receive CHUNK_NAK/BUSY so the requester can try another owner.
+- Chunk serving is limited to one concurrent outgoing transfer per peer; excess requests receive CHUNK_NAK/BUSY so the requester can retry or use another owner.
 - Bounded HRW placement, a requested 4 MiB socket receive buffer, paced CHUNK_DATA bursts, and CRC-32 membership-view repair.
 - Binary UDP membership with JOIN retries, ID assignment and peer snapshots in JOIN_ACK, NEW_PEER announcements, HEARTBEAT/LEAVE, heartbeat-view repair, and timeout removal. Four-peer localhost membership and crash timeout were observed by the supplied integration test.
 - Local screenshots show three-peer discovery, heartbeat/timeout behavior, and graceful leave behavior.
@@ -337,18 +337,19 @@ Limitations: initial placement runs when `/index` is issued and needs three know
 - Live membership packets use the binary packet layouts documented above. Packet loss, simultaneous join, and peer-list overflow cases still need verification; a JOIN_ACK peer list is currently limited to one datagram.
 - Flags and multi-group semantics are not defined for version 2; unused flag bits must stay zero.
 - A peer advertises the local address it uses to reach its bootstrap (or the `--ip` value), and a receiver of JOIN_ACK uses the responder's real UDP source address. Runs across separate machines still need network testing.
-- Packet-loss simulation and intentional integrity-failure behavior still require targeted live verification. Four-peer behavior, multi-source download, peer failure, and repair passed the supplied localhost integration test.
+- Selected packet-loss simulation and intentional integrity-failure behavior passed in the localhost integration test. Loss of membership and CHUNK_ACK packets and cross-machine behavior still require verification.
 
 ## 8. Remaining protocol and project checklist
 
 - [x] Document header field semantics, checksum behavior, broadcast ID 65535, unassigned ID 0, exact ACKs, sequence exhaustion, and current retry rules.
-- [x] Integrate binary JOIN, JOIN_ACK, NEW_PEER, LEAVE, HEARTBEAT, and PEER_LIST_REQ handlers; four-peer localhost membership was exercised, with packet-loss verification pending.
+- [x] Integrate binary JOIN, JOIN_ACK, NEW_PEER, LEAVE, HEARTBEAT, and PEER_LIST_REQ handlers; four-peer localhost membership was exercised. Loss and simultaneous-join cases remain unverified.
 - [x] Document current JOIN, CHAT, file-transfer, LEAVE, and HEARTBEAT flows.
 - [x] Add encoders and parsers for the packet types currently used by chat and file transfer, including ranged CHUNK_REQUEST and PEER_LIST_REQ.
 - [x] Validate packet length and checksum before the live handlers accept a packet.
 - [ ] Add a round-trip test vector for every packet type and malformed-packet checks.
 - [x] Run file placement/download with four peers, multiple sources, and a stopped chunk source; record the integration output and repeat from `python integration_test.py`.
-- [ ] Simulate packet loss and intentional chunk corruption; record results.
+- [x] Simulate selected CHAT, CHAT-ACK, catalog-ACK, and CHUNK_DATA loss plus corrupt-chunk fallback; record the integration results.
+- [ ] Test membership and CHUNK_ACK loss, simultaneous joins, peer-list overflow, and a real multi-machine LAN.
 
 ## 9. Versioning rule
 

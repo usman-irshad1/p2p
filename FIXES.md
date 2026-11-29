@@ -235,7 +235,7 @@ The archive's original review reports running both test suites on Windows with P
 
 - **Peer ID collisions:** two bootstrap peers that accept joins at the same moment can hand out the same random ID. Nothing detects this.
 - **Slow recovery from a lost chat message:** the receiver rejects chat messages that arrive early instead of buffering them. One lost message makes the up to seven messages behind it wait for their own timeouts. Ordering is still correct.
-- **Sequence numbers do not wrap:** after 65,535 chat messages to one peer, that stream stops. A new session ID could be used to restart it safely, but this is not implemented.
+- **Chat gap recovery is timeout-based:** the receiver discards out-of-order CHAT packets rather than buffering them. The sender retransmits missing packets; ordering is preserved but delivery behind a gap can be delayed.
 - **Discovery needs a bootstrap address:** there is no LAN broadcast or multicast; the address must be given by hand.
 - **Extra replicas are kept:** copies left over from join rebalancing are never deleted.
-- **Not yet tested:** behavior under real packet loss, and runs across separate machines. Testing packet loss needs a proxy that drops packets.
+- **Not yet tested:** runs across separate machines and real LAN/firewall behavior. The integration suite simulates one-time loss of CHAT, CHAT ACK, FILE_LIST_ACK, CHUNK_HASH_ACK, CHUNK_HAVE_ACK, and a CHUNK_DATA fragment on localhost.
