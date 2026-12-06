@@ -333,6 +333,48 @@ void read_terminal(shared_ptr<TerminalInput> input) {
     }
 }
 
+void queue_private_message(Membership& state, string_view command) {
+    constexpr auto usage = "Usage: /msg PEER_ID MESSAGE";
+    const auto first = command.find_first_not_of(" \t", 4);
+    if (first == string_view::npos) {
+        throw invalid_argument(usage);
+    }
+    const auto id_end = command.find_first_of(" \t", first);
+    if (id_end == string_view::npos) {
+        throw invalid_argument(usage);
+    }
+    const auto text_start = command.find_first_not_of(" \t", id_end);
+    if (text_start == string_view::npos) {
+        throw invalid_argument(usage);
+    }
+
+    PeerId recipient = 0;
+    const auto result = std::from_chars(command.data() + first, command.data() + id_end, recipient);
+    if (result.ec != std::errc{} || result.ptr != command.data() + id_end ||
+        recipient == 0 || recipient > max_peer_id) {
+        throw invalid_argument("Peer ID must be between 1 and 65534");
+    }
+    const auto peer = state.peers.find(recipient);
+    if (peer == state.peers.end()) {
+        throw invalid_argument("Peer " + std::to_string(recipient) + " is not active. Use /peers to list recipients.");
+    }
+
+    // The label is ordinary chat text so Python peers can display it, too.
+    auto text = "[private] " + string(command.substr(text_start));
+    wire::encode_payload(PacketType::chat, wire::Chat{1, 1, text});
+    peer->second.chat.queued.push_back(std::move(text));
+}
+
+void print_active_peers(const Membership& state) {
+    if (state.peers.empty()) {
+        cout << "No active peers.\n";
+        return;
+    }
+    for (const auto& [id, peer] : state.peers) {
+        cout << "Peer " << id << " (UDP port " << ntohs(peer.address.sin_port) << ")\n";
+    }
+}
+
 void process_terminal_lines(Membership& state, TerminalInput& input) {
     deque<string> lines;
     {
@@ -348,6 +390,14 @@ void process_terminal_lines(Membership& state, TerminalInput& input) {
             continue;
         }
         try {
+            if (text == "/peers") {
+                print_active_peers(state);
+                continue;
+            }
+            if (text == "/msg" || text.rfind("/msg ", 0) == 0 || text.rfind("/msg\t", 0) == 0) {
+                queue_private_message(state, text);
+                continue;
+            }
             if (files::handle_file_command(state.file_state, text, file_sender(state))) {
                 continue;
             }
