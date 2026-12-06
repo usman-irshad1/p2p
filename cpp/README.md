@@ -1,49 +1,150 @@
-# Standalone C++17 peer for Windows
+# P2P UDP | C++17
 
-You can copy this folder by itself. The executable implements membership, reliable chat, catalog exchange, replication and repair, chunk transfer, and verified downloads. It uses Winsock, BCrypt, and the Windows C runtime. The build and verification scripts use PowerShell.
+A decentralized group chat and file-sharing application for Windows. A bootstrap peer introduces new members. Once connected, peers exchange messages and distribute file chunks directly over UDP.
 
-## Build and test
+**Platform** Windows · **Toolchain** MinGW-w64, C++17 · **Protocol** P2P v2 over IPv4 UDP
 
-In PowerShell, run:
+The C++ peer builds and runs independently and can communicate with Python peers using the same version 2 wire format.
+
+[Quick start](#quick-start) · [File sharing](#share-and-verify-a-file) · [LAN setup](#run-across-computers-on-a-lan) · [Protocol](#protocol-version-2) · [Verification](#verification)
+
+## Quick start
+
+### Build
+
+Install Git and a Windows MinGW-w64 compiler with C++17 support. In PowerShell, run:
 
 ```powershell
+git clone https://github.com/usman-irshad1/p2p.git
+Set-Location p2p\cpp
+Get-Command g++
 .\build.ps1
+.\build\p2p_peer.exe --selftest
+```
+
+If `Get-Command g++` cannot find your compiler, pass its full path to the build script. For example, use the following if you already have Strawberry Perl's compiler installed there.
+
+```powershell
+.\build.ps1 -Compiler 'C:\Strawberry\c\bin\g++.exe'
+```
+
+The output is `cpp\build\p2p_peer.exe`. If PowerShell blocks a script under the current execution policy, run that script in a new PowerShell process with a process-only policy, for example `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1`.
+
+### Start four peers
+
+Open four PowerShell terminals in the cloned repository's `cpp` folder. Start terminal 1 first, then run one of the remaining commands in each of the other terminals. Each local peer needs a different UDP port.
+
+| Terminal | Command |
+| --- | --- |
+| 1 | `.\build\p2p_peer.exe 5000` |
+| 2 | `.\build\p2p_peer.exe 5001 127.0.0.1:5000` |
+| 3 | `.\build\p2p_peer.exe 5002 127.0.0.1:5000` |
+| 4 | `.\build\p2p_peer.exe 5003 127.0.0.1:5000` |
+
+Type `/peers` to see the other peers. Type a line of text and press Enter to send it to the group. Chat works with two peers. Start at least three peers before sharing files so that the network can distribute two copies of each chunk.
+
+| Input at the peer prompt | What it does |
+| --- | --- |
+| `Hello everyone` | Sends a group message. |
+| `/peers` | Lists active peers and their IDs. |
+| `/msg PEER_ID Hello` | Sends a direct message to one peer on versions that include `/msg`. Use an ID from `/peers`. |
+| `/index "C:\path\to\sample.bin"` | Shares an existing file and prints its file ID. |
+| `/files` | Lists known files and their IDs. |
+| `/download FILE_ID_HEX "received.bin"` | Downloads the file to the given path. Replace the placeholder with the full ID from `/files`. |
+| `/quit` | Leaves the group and closes the peer. |
+
+A direct message uses the normal CHAT wire format and adds a `[private]` label. It is addressed to one peer and travels as plaintext over UDP.
+
+## Share and verify a file
+
+1. Choose an existing file of at least 2 MiB to see placement across several chunks. Enter `/index "C:\path\to\sample.bin"` in one peer.
+2. In another peer, enter `/files`. Wait for the catalog update if the file has just been indexed, then copy its full hexadecimal ID.
+3. Enter `/download FILE_ID_HEX "received.bin"` in that second peer. Wait for completion.
+4. In PowerShell, compare the SHA-256 hashes. The downloaded file should have the same hash as the original.
+
+```powershell
+Get-FileHash -Algorithm SHA256 'C:\path\to\sample.bin'
+Get-FileHash -Algorithm SHA256 '.\received.bin'
+```
+
+The peer stores shared chunks under `peer_chunks\<port>` relative to its working directory by default. Set `$env:P2P_STORE_DIR` before starting the executable to choose a different storage root.
+
+## Run across computers on a LAN
+
+Build or copy the executable to each computer. Use each machine's own LAN IPv4 address for `--ip` and the first machine's LAN address for the join target. The addresses below are examples. Separate computers can use the same port. If Windows Firewall prompts you, allow the peer on the private network used for the test.
+
+```powershell
+# First computer
+.\build\p2p_peer.exe 5000 --ip 192.168.1.10
+
+# Second computer
+.\build\p2p_peer.exe 5000 192.168.1.10:5000 --ip 192.168.1.11
+```
+
+Repeat the second command on other computers with their own local IPv4 addresses. For a scripted LAN check, use [run_lan_test.ps1](run_lan_test.ps1). Use `-Role bootstrap` on the first computer and `-Role peer -Bootstrap 192.168.1.10:5000` on each joiner. Supply a unique `-Name`, the local `-IP`, and `-Port 5000` on each run. Use the same `-ExpectedPeers` and `-TestId` everywhere and include `-CheckFiles` on all participants to verify file transfer.
+
+## Architecture
+
+- **Membership.** A joining peer sends `JOIN` and receives a list of known peers in `JOIN_ACK`. Peers announce membership changes and send heartbeats. `LEAVE` handles a graceful exit, and heartbeat timeouts remove peers that disappear.
+- **Reliable chat.** The sender tracks exact ACKs from recipients and retries missing deliveries. A session ID and per-sender chat sequence let receivers buffer out-of-order messages and suppress duplicates.
+- **Catalog and placement.** Indexing calculates the file's SHA-256 ID and splits the file into 256 KiB chunks. Peers announce file metadata, chunk hashes, and ownership. Placement assigns two owners per chunk and spreads multi-chunk files across peers. A late joiner receives the catalog and can take assigned chunks.
+- **Download and recovery.** A download can fetch different chunks from several owners concurrently. Chunks travel as small UDP fragments with selective ACKs. The downloader checks each chunk hash, can switch owners after loss of progress or corruption, and verifies the rebuilt file against its SHA-256 ID. Surviving peers can repair missing replicas when enough peers and a valid copy remain.
+
+## Protocol version 2
+
+Each IPv4 UDP datagram carries one protocol packet. The maximum datagram payload is **1,024 bytes**, including the **20-byte** application header. Multibyte integers use network byte order (big-endian). The checksum is the 16-bit one's-complement Internet checksum over the complete packet with the checksum field zeroed during calculation.
+
+| Byte offset | Field | Bytes |
+| ---: | --- | ---: |
+| 0 | Source peer ID | 2 |
+| 2 | Destination peer ID | 2 |
+| 4 | Packet type | 1 |
+| 5 | Protocol version | 1 |
+| 6 | Flags | 2 |
+| 8 | Group ID, reserved as zero | 4 |
+| 12 | Sequence number | 2 |
+| 14 | ACK number | 2 |
+| 16 | Payload length | 2 |
+| 18 | Checksum | 2 |
+
+Peer ID `0` is reserved for joining before assignment. Destination ID `65535` represents a group broadcast at the protocol level. The executable sends group chat to known peer addresses using individual UDP datagrams.
+
+| Purpose | Packet types |
+| --- | --- |
+| Membership | `JOIN` (0), `LEAVE` (3), `HEARTBEAT` (4), `JOIN_ACK` (6), `NEW_PEER` (11), `PEER_LIST_REQ` (18) |
+| Chat | `CHAT` (1), `ACK` (5) |
+| Catalog and replication | `FILE_LIST` (8), `CHUNK_HAVE` (9), `REPLICATE_REQ` (10), `CHUNK_HASH` (14), `CHUNK_HASH_ACK` (15), `FILE_LIST_ACK` (16), `CHUNK_HAVE_ACK` (17) |
+| Chunk transfer | `CHUNK_REQUEST` (2), `CHUNK_DATA` (7), `CHUNK_NAK` (12), `CHUNK_ACK` (13) |
+
+See the [full protocol specification](../protocol.md) for exact payload layouts and message sequences. [protocol_design.hpp](protocol_design.hpp) and [protocol_design.cpp](protocol_design.cpp) define and implement the C++ wire codec.
+
+## Verification
+
+Run these from `cpp` after building.
+
+```powershell
 .\build\p2p_peer.exe --selftest
 .\test_local.ps1
 .\test_faults.ps1
 ```
 
-The build uses a Windows C++17 toolchain such as MinGW-w64. If needed, specify its path with `.\build.ps1 -Compiler 'C:\Strawberry\c\bin\g++.exe'`. The executable is written to `build\p2p_peer.exe`. The self-test checks peer routing, duplicate IDs, and exact ACK handling. Use `PORT --selftest` to run the checks before starting a peer.
+| Check | Coverage |
+| --- | --- |
+| Executable self-test | Peer routing, duplicate IDs, and exact ACK handling |
+| Local integration | Chat and SHA-256-verified file transfer with three C++ peers |
+| Fault integration | Retries, BUSY replies, corrupt chunks, source crashes, replica repair, and late joining |
 
-`test_local.ps1` starts three C++ peers on localhost and verifies chat and SHA-256 file transfer. `test_faults.ps1` exercises loss, retries, BUSY replies, corruption, replica repair, source crashes, and late joining with C++ peers on localhost.
+To demonstrate failover manually, run four peers and stop a peer serving chunks during an active download. Confirm that the download finishes and the SHA-256 matches the original.
 
-## Run peers manually
+Set `$env:P2P_TEST_TRACE = '1'` before launching a peer to enable diagnostic output.
 
-Start the bootstrap in one terminal, then start a second peer in another terminal opened in this folder.
+## Source layout
 
-```powershell
-.\build\p2p_peer.exe 5000
-.\build\p2p_peer.exe 5001 127.0.0.1:5000
-```
-
-Type a line to send chat. Use `/files` to list the catalog, `/index "path"` to share a file, `/download FILE_ID_HEX "output_path"` to download it, and `/quit` to leave. Distributed placement requires at least three peers. Each peer stores its chunks by port under `peer_chunks`. Set `P2P_STORE_DIR` to choose another storage root.
-
-## Test across computers
-
-Copy the built executable and `run_lan_test.ps1` to each computer. Run from the build folder's parent, or pass the executable path with `-Exe`. Use each computer's LAN IPv4 address for `-IP`, the same `-TestId` and `-ExpectedPeers` everywhere, and a unique `-Name` for each participant.
-
-```powershell
-# Bootstrap
-.\run_lan_test.ps1 -Role bootstrap -Name first -IP 192.168.1.10 -Port 5000 -ExpectedPeers 3 -TestId cpp-demo -CheckFiles
-
-# Joiner. Run this on both joiners with their own -Name and -IP.
-.\run_lan_test.ps1 -Role peer -Name second -IP 192.168.1.11 -Port 5000 -Bootstrap 192.168.1.10:5000 -ExpectedPeers 3 -TestId cpp-demo -CheckFiles
-```
-
-Look for `C++ LAN FILE TEST PASSED` on each participant. Omit `-CheckFiles` on every participant for a chat-only check.
-
-## Diagnostics
-
-Set `P2P_TEST_TRACE=1` in the peer's environment to enable test diagnostics. `P2P_TEST_DROP_ONCE` accepts a comma-separated list of supported packet names, including JOIN, JOIN_ACK, HEARTBEAT, CHAT, CHAT_ACK_SEND, ACK, FILE_LIST_ACK, CHUNK_HASH_ACK, CHUNK_HAVE_ACK, CHUNK_REQUEST, and CHUNK_ACK. Separate upload controls are `P2P_TEST_DROP_FIRST_CHUNK_DATA`, `P2P_TEST_BUSY_FIRST_CHUNK_REQUEST`, and `P2P_TEST_HOLD_FIRST_CHUNK_SEND_SECONDS`. In test mode, `/test-prefer-owner PEER_ID [CHUNK_INDEX]` selects the source to try first for a download.
-
-Chunk uploads use 32-fragment selective ACK windows and send up to four fragments per burst, with 5 ms between bursts. Chat and chunk ACK samples feed the same per-peer retransmission estimator. Retransmitted packets are excluded from RTT sampling.
+| Source | Responsibility |
+| --- | --- |
+| `p2p_file.cpp` | Console, UDP socket, membership, and chat |
+| `protocol_design.*` | Packet encoding, decoding, and validation |
+| `peer_files.cpp` | File commands, catalog exchange, and file packet dispatch |
+| `file_catalog.*` | File metadata, chunk hashes, and ownership |
+| `chunk_store.*` | Disk storage, reassembly, and hashing |
+| `chunk_transfer.cpp`, `replica_placement.cpp` | Transfer and replica placement in the split implementation. Earlier revisions keep this logic in `peer_files.cpp`. |
