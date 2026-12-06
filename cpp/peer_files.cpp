@@ -1,9 +1,13 @@
 #include "peer_files.hpp"
 #include "chunk_store.hpp"
+#include "peer_diagnostics.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <iostream>
+#include <iomanip>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 
 namespace p2p::peer_files {
@@ -13,6 +17,8 @@ namespace wire = p2p::protocol;
 namespace catalog = p2p::file_catalog;
 namespace store = p2p::chunk_store;
 namespace fs = std::filesystem;
+namespace diag = p2p::peer_diagnostics;
+namespace timing = p2p::peer_timing;
 using wire::PacketType;
 using namespace std::chrono_literals;
 
@@ -22,10 +28,19 @@ constexpr std::uint32_t fragment_size = wire::max_datagram_size - wire::header_s
 constexpr unsigned window_size = 32;
 constexpr unsigned max_fetches = 4;
 constexpr unsigned max_fetches_per_source = 2;
+constexpr unsigned max_window_rounds = 8;
+constexpr unsigned burst_size = 4;
+constexpr auto burst_interval = 5ms;
+constexpr auto min_chunk_rto = 500ms;
 
 std::chrono::milliseconds peer_rto(const State& state, std::uint16_t peer) {
-    const auto found = state.peer_rtos.find(peer);
-    return found == state.peer_rtos.end() ? 1000ms : found->second;
+    const auto found = state.peer_rtts.find(peer);
+    const auto rto = found == state.peer_rtts.end() ? timing::initial_rto : found->second.timeout;
+    return std::chrono::duration_cast<std::chrono::milliseconds>(rto);
+}
+
+std::chrono::milliseconds progress_timeout(const State& state, std::uint16_t peer) {
+    return max_window_rounds * std::max(min_chunk_rto, peer_rto(state, peer)) + 3s;
 }
 
 std::string hex(const wire::Digest& id) {
@@ -37,6 +52,15 @@ std::string hex(const wire::Digest& id) {
         result.push_back(digits[byte & 15]);
     }
     return result;
+}
+
+std::string trace_time(Clock::time_point now) {
+    if (!diag::enabled()) {
+        return {};
+    }
+    std::ostringstream text;
+    text << std::fixed << std::setprecision(9) << timing::Seconds(now.time_since_epoch()).count();
+    return text.str();
 }
 
 ChunkKey key(const wire::ChunkRef& chunk) {
@@ -247,10 +271,8 @@ void send_nak(std::uint16_t peer, const ChunkKey& chunk, wire::ChunkNakReason re
 void start_upload(State& state, std::uint16_t sender, const wire::ChunkRequest& request,
                   const Send& send, Clock::time_point now) {
     const auto chunk = key(request.chunk);
-    if (state.upload) {
-        if (state.upload->destination != sender || state.upload->chunk != chunk) {
-            send_nak(sender, chunk, wire::ChunkNakReason::busy, send);
-        }
+    if (state.upload && state.upload->destination == sender && state.upload->chunk == chunk) {
+        // Repeated requests keep the current send window and its ACK history.
         return;
     }
     wire::Bytes data;
@@ -266,7 +288,48 @@ void start_upload(State& state, std::uint16_t sender, const wire::ChunkRequest& 
         send_nak(sender, chunk, wire::ChunkNakReason::not_stored, send);
         return;
     }
-    state.upload.emplace(Upload{sender, chunk, std::move(data), request.start_offset, end, {}, now});
+    if (diag::enabled() && !state.forced_busy &&
+        diag::setting("P2P_TEST_BUSY_FIRST_CHUNK_REQUEST") == "1") {
+        state.forced_busy = true;
+        send_nak(sender, chunk, wire::ChunkNakReason::busy, send);
+        diag::trace("P2P_TEST_FORCED_BUSY:", sender, ":", hex(chunk.first), ":", chunk.second);
+        return;
+    }
+    if (state.upload) {
+        send_nak(sender, chunk, wire::ChunkNakReason::busy, send);
+        diag::trace("P2P_TEST_REAL_BUSY:", sender, ":", hex(chunk.first), ":", chunk.second);
+        return;
+    }
+    auto begin_at = now;
+    if (diag::enabled() && !state.held_upload) {
+        const auto value = diag::setting("P2P_TEST_HOLD_FIRST_CHUNK_SEND_SECONDS");
+        if (!value.empty()) {
+            try {
+                std::size_t consumed = 0;
+                const auto delay = std::stod(std::string(value), &consumed);
+                if (consumed == value.size() && std::isfinite(delay)) {
+                    begin_at += std::chrono::duration_cast<Clock::duration>(
+                        timing::Seconds(std::clamp(delay, 0.0, 5.0)));
+                    state.held_upload = true;
+                    diag::trace("P2P_TEST_HOLD_CHUNK_SEND:", sender, ":", hex(chunk.first), ":", chunk.second);
+                }
+            } catch (const std::invalid_argument&) {
+                // Ignore malformed test-only configuration.
+            } catch (const std::out_of_range&) {
+                // Ignore malformed test-only configuration.
+            }
+        }
+    }
+    Upload upload{};
+    upload.destination = sender;
+    upload.chunk = chunk;
+    upload.data = std::move(data);
+    upload.begin = request.start_offset;
+    upload.end = end;
+    upload.requested_fragments = (request.length + std::uint64_t{fragment_size} - 1) / fragment_size;
+    upload.deadline = begin_at;
+    state.upload.emplace(std::move(upload));
+    diag::trace("P2P_TEST_SERVE_REQUEST:", sender, ":", hex(chunk.first), ":", chunk.second);
 }
 
 std::uint64_t upload_window_end(const Upload& upload) {
@@ -286,34 +349,68 @@ void upload_tick(State& state, const Send& send, Clock::time_point now) {
     if (start >= end) {
         upload.begin = end;
         upload.acknowledged.clear();
+        upload.sent.clear();
         upload.rounds = 0;
+        upload.sending = false;
         upload.deadline = now;
     }
-    if (upload.begin == upload.end) {
+    if (upload.begin == upload.end || (!upload.sending && now >= upload.deadline &&
+                                       upload.rounds == max_window_rounds)) {
+        diag::trace("P2P_TEST_SEND_RESULT:", upload.destination, ":", hex(upload.chunk.first),
+                    ":", upload.chunk.second, ":", upload.acknowledged_count, "/", upload.requested_fragments);
         state.upload.reset();
         return;
     }
-    if (now < upload.deadline) {
-        return;
-    }
-    if (upload.rounds == 5) {
-        state.upload.reset();
-        return;
-    }
-    for (auto offset = upload.begin; offset < upload_window_end(upload); offset += fragment_size) {
-        const auto offset32 = static_cast<std::uint32_t>(offset);
-        if (!upload.acknowledged.count(offset32)) {
-            const auto stop = std::min<std::uint64_t>(upload.data.size(), offset + fragment_size);
-            send(upload.destination, PacketType::chunk_data,
-                wire::ChunkData{reference(upload.chunk), offset32, static_cast<std::uint32_t>(upload.data.size()),
-                                wire::Bytes(upload.data.begin() + offset, upload.data.begin() + stop)});
+    if (!upload.sending) {
+        if (now < upload.deadline) {
+            return;
         }
+        ++upload.rounds;
+        upload.cursor = upload.begin;
+        upload.next_burst = now;
+        upload.sending = true;
     }
-    ++upload.rounds;
-    upload.deadline = now + std::max(500ms, peer_rto(state, upload.destination));
+    if (now < upload.next_burst) {
+        return;
+    }
+    const auto window_end = upload_window_end(upload);
+    unsigned sent_in_burst = 0;
+    while (upload.cursor < window_end && sent_in_burst < burst_size) {
+        const auto offset = upload.cursor;
+        upload.cursor += fragment_size;
+        const auto offset32 = static_cast<std::uint32_t>(offset);
+        if (upload.acknowledged.count(offset32)) {
+            continue;
+        }
+        const auto sent = upload.sent.try_emplace(offset32, Upload::FragmentTiming{now});
+        if (!sent.second) {
+            sent.first->second.retransmitted = true;
+            diag::trace("P2P_TEST_CHUNK_RETRANSMIT:", upload.destination, ":", hex(upload.chunk.first),
+                        ":", upload.chunk.second, ":", offset);
+        }
+        ++sent_in_burst;
+        if (diag::enabled() && !state.dropped_fragment &&
+            diag::setting("P2P_TEST_DROP_FIRST_CHUNK_DATA") == "1") {
+            state.dropped_fragment = true;
+            diag::trace("P2P_TEST_DROPPED_CHUNK_DATA:", upload.destination, ":", hex(upload.chunk.first),
+                        ":", upload.chunk.second, ":", offset);
+            continue;
+        }
+        const auto stop = std::min<std::uint64_t>(upload.data.size(), offset + fragment_size);
+        send(upload.destination, PacketType::chunk_data,
+            wire::ChunkData{reference(upload.chunk), offset32, static_cast<std::uint32_t>(upload.data.size()),
+                            wire::Bytes(upload.data.begin() + offset, upload.data.begin() + stop)});
+    }
+    if (upload.cursor < window_end) {
+        upload.next_burst = now + burst_interval;
+    } else {
+        upload.sending = false;
+        upload.deadline = now + std::max(min_chunk_rto, peer_rto(state, upload.destination));
+    }
 }
 
-void accept_chunk_ack(State& state, std::uint16_t sender, const wire::ChunkAck& ack) {
+void accept_chunk_ack(State& state, std::uint16_t sender, const wire::ChunkAck& ack,
+                      Clock::time_point now) {
     if (!state.upload || state.upload->destination != sender || state.upload->chunk != key(ack.chunk)) {
         return;
     }
@@ -322,13 +419,19 @@ void accept_chunk_ack(State& state, std::uint16_t sender, const wire::ChunkAck& 
         (ack.cumulative_offset != upload.data.size() && ack.cumulative_offset % fragment_size != 0)) {
         return;
     }
-    for (auto offset = upload.begin; offset < upload_window_end(upload); offset += fragment_size) {
-        if (offset < ack.cumulative_offset) {
-            upload.acknowledged.insert(static_cast<std::uint32_t>(offset));
-        } else {
+    bool sampled = false;
+    for (const auto& [offset, sent] : upload.sent) {
+        bool acknowledged = offset < ack.cumulative_offset;
+        if (!acknowledged) {
             const auto bit = (offset - ack.cumulative_offset) / fragment_size;
-            if (bit < window_size && (ack.bitmap & (std::uint32_t{1} << bit))) {
-                upload.acknowledged.insert(static_cast<std::uint32_t>(offset));
+            acknowledged = bit < window_size && (ack.bitmap & (std::uint32_t{1} << bit));
+        }
+        if (acknowledged && upload.acknowledged.insert(offset).second) {
+            ++upload.acknowledged_count;
+            if (!sampled && !sent.retransmitted) {
+                timing::observe(state.peer_rtts[sender], timing::Seconds(now - sent.first_sent));
+                sampled = true;
+                diag::trace("P2P_TEST_CHUNK_RTT:", sender, ":", peer_rto(state, sender).count());
             }
         }
     }
@@ -374,8 +477,12 @@ void accept_fragment(State& state, std::uint16_t sender, const wire::ChunkData& 
         return;
     }
     if (stored.second) {
-        fetch.deadline = now + 3 * peer_rto(state, sender);
+        fetch.deadline = now + progress_timeout(state, sender);
         fetch.resend = now + peer_rto(state, sender);
+        const auto download = state.downloads.find(chunk.first);
+        if (download != state.downloads.end()) {
+            download->second.deadline = now + 30s;
+        }
     }
     for (auto part = fetch.fragments.find(fetch.contiguous);
          part != fetch.fragments.end(); part = fetch.fragments.find(fetch.contiguous)) {
@@ -403,6 +510,7 @@ void accept_fragment(State& state, std::uint16_t sender, const wire::ChunkData& 
         fetch.contiguous = 0;
         fetch.source = 0;
         std::cout << "Chunk " << chunk.second << " hash mismatch from peer " << sender << '\n';
+        diag::trace("P2P_TEST_HASH_MISMATCH:", hex(chunk.first), ":", chunk.second, ":", sender);
         return;
     }
     const auto download = state.downloads.find(chunk.first);
@@ -424,6 +532,12 @@ void accept_fragment(State& state, std::uint16_t sender, const wire::ChunkData& 
         return;
     }
     state.received[{chunk, sender}] = {size, now + 10s};
+    diag::trace("P2P_TEST_CHUNK_RECEIVED:", sender, ":", hex(chunk.first), ":", chunk.second);
+    if (download != state.downloads.end()) {
+        diag::trace("P2P_TEST_CHUNK_SOURCE:", sender, ":", chunk.second);
+        diag::trace("P2P_TEST_CHUNK_WORKER_END:", hex(chunk.first), ":", chunk.second, ":",
+                    trace_time(now));
+    }
     state.fetches.erase(found);
     send(sender, PacketType::chunk_ack, wire::ChunkAck{data.chunk, size, 0});
 }
@@ -468,22 +582,35 @@ void fetch_tick(State& state, const Send& send, Clock::time_point now) {
             const auto replica = state.replication_sources.find(chunk);
             if (replica != state.replication_sources.end()) {
                 owners.insert(owners.begin(), replica->second);
+            } else if (!owners.empty()) {
+                std::rotate(owners.begin(), owners.begin() + chunk.second % owners.size(), owners.end());
+                if (state.preferred_source && (!state.preferred_chunk || *state.preferred_chunk == chunk.second)) {
+                    const auto preferred = std::find(owners.begin(), owners.end(), state.preferred_source);
+                    if (preferred != owners.end()) {
+                        std::rotate(owners.begin(), preferred, preferred + 1);
+                    }
+                }
             }
             for (const auto owner : owners) {
                 if (state.peers.count(owner) && busy[owner] < max_fetches_per_source &&
                     !fetch.tried.count(owner)) {
                     fetch.source = owner;
                     fetch.tried.insert(owner);
-                    fetch.deadline = now + 3 * peer_rto(state, owner);
+                    fetch.deadline = now + progress_timeout(state, owner);
                     fetch.resend = now;
                     ++busy[owner];
-                    ++fetch.attempts;
                     break;
                 }
             }
             if (fetch.source == 0 && !fetch.tried.empty() && now >= fetch.resend) {
-                if (fetch.attempts >= 3 && replica != state.replication_sources.end()) {
-                    state.replication_sources.erase(replica);
+                if (++fetch.passes == 3) {
+                    if (replica != state.replication_sources.end()) {
+                        state.replication_sources.erase(replica);
+                    }
+                    const auto download = state.downloads.find(chunk.first);
+                    if (download != state.downloads.end()) {
+                        download->second.deadline = now;
+                    }
                     it = state.fetches.erase(it);
                     continue;
                 }
@@ -564,7 +691,10 @@ void schedule_downloads(State& state, Clock::time_point now) {
             if (state.fetches.size() >= max_fetches) {
                 break;
             }
-            state.fetches.try_emplace({id, entry.second});
+            if (state.fetches.try_emplace({id, entry.second}).second) {
+                diag::trace("P2P_TEST_CHUNK_WORKER_START:", hex(id), ":", entry.second, ":",
+                            trace_time(now));
+            }
         }
         ++it;
     }
@@ -763,7 +893,7 @@ void peer_added(State& state, std::uint16_t id, const Send& send) {
 
 void peer_removed(State& state, std::uint16_t id) {
     state.peers.erase(id);
-    state.peer_rtos.erase(id);
+    state.peer_rtts.erase(id);
     catalog::remove_peer(state.catalog, id);
     state.next_repair = {};
     state.repair_after.clear();
@@ -851,7 +981,7 @@ void handle(State& state, const wire::Datagram& packet, const Send& send) {
         accept_fragment(state, sender, std::get<wire::ChunkData>(packet.payload), send, now);
         break;
     case PacketType::chunk_ack:
-        accept_chunk_ack(state, sender, std::get<wire::ChunkAck>(packet.payload));
+        accept_chunk_ack(state, sender, std::get<wire::ChunkAck>(packet.payload), now);
         break;
     case PacketType::chunk_nak: {
         const auto& nak = std::get<wire::ChunkNak>(packet.payload);
@@ -883,6 +1013,9 @@ void tick(State& state, const Send& send, Clock::time_point now) {
         } else if (notice.retries == notice_retries) {
             it = state.notices.erase(it);
         } else {
+            if (notice.type == PacketType::file_list) diag::trace("P2P_TEST_RETRANSMIT:FILE_LIST");
+            if (notice.type == PacketType::chunk_hash) diag::trace("P2P_TEST_RETRANSMIT:CHUNK_HASH");
+            if (notice.type == PacketType::chunk_have) diag::trace("P2P_TEST_RETRANSMIT:CHUNK_HAVE");
             send(std::get<0>(it->first), notice.type, notice.payload);
             notice.deadline = now + 1s;
             ++notice.retries;
@@ -920,7 +1053,24 @@ void tick(State& state, const Send& send, Clock::time_point now) {
 }
 
 bool command(State& state, const std::string& line, const Send& send) {
-    if (line == "/files") {
+    if (diag::enabled() && line.rfind("/test-prefer-owner ", 0) == 0) {
+        const auto parse = [](std::string_view text, auto& value) {
+            const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
+            return result.ec == std::errc{} && result.ptr == text.data() + text.size();
+        };
+        const std::string_view args(line.data() + 19, line.size() - 19);
+        const auto split = args.find(' ');
+        std::uint16_t peer = 0;
+        std::uint32_t index = 0;
+        if (!parse(args.substr(0, split), peer) || peer == 0 || peer > catalog::max_peer_id ||
+            (split != std::string_view::npos && !parse(args.substr(split + 1), index))) {
+            throw std::invalid_argument("Usage: /test-prefer-owner PEER_ID [CHUNK_INDEX]");
+        }
+        state.preferred_source = peer;
+        state.preferred_chunk = split == std::string_view::npos ? std::nullopt : std::optional{index};
+        diag::trace("P2P_TEST_PREFERRED_OWNER_SET:", peer,
+                    state.preferred_chunk ? ":" + std::to_string(index) : "");
+    } else if (line == "/files") {
         const auto& files = state.catalog.files;
         if (files.empty()) {
             std::cout << "File catalog is empty.\n";
@@ -929,11 +1079,17 @@ bool command(State& state, const std::string& line, const Send& send) {
             std::cout << file.record.filename << ": " << file.record.file_size << " bytes, "
                       << file.chunk_count << " chunks, file_id=" << hex(id) << '\n';
             for (const auto& [index, owners] : file.chunk_owners) {
-                std::cout << "  chunk " << index << ": peers";
-                for (const auto owner : owners) {
-                    std::cout << ' ' << owner;
+                std::cout << "  chunk " << index << ": peers (";
+                for (auto owner = owners.begin(); owner != owners.end(); ++owner) {
+                    if (owner != owners.begin()) {
+                        std::cout << ", ";
+                    }
+                    std::cout << *owner;
                 }
-                std::cout << '\n';
+                if (owners.size() == 1) {
+                    std::cout << ',';
+                }
+                std::cout << ")\n";
             }
         }
     } else if (line.rfind("/index ", 0) == 0) {
