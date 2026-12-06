@@ -13,10 +13,44 @@ namespace p2p::peer_files {
 
 using Clock = std::chrono::steady_clock;
 using Send = std::function<void(std::uint16_t, protocol::PacketType, const protocol::Payload&)>;
-using ChunkKey = std::pair<protocol::Digest, std::uint32_t>;
-using NoticeKey = std::tuple<std::uint16_t, protocol::PacketType, ChunkKey>;
+struct ChunkKey {
+    protocol::Digest file_id;
+    std::uint32_t index;
 
-struct Notice {
+    bool operator<(const ChunkKey& other) const {
+        return std::tie(file_id, index) < std::tie(other.file_id, other.index);
+    }
+
+    bool operator==(const ChunkKey& other) const {
+        return file_id == other.file_id && index == other.index;
+    }
+
+    bool operator!=(const ChunkKey& other) const {
+        return !(*this == other);
+    }
+};
+
+struct PeerChunk {
+    ChunkKey chunk;
+    std::uint16_t peer_id;
+
+    bool operator<(const PeerChunk& other) const {
+        return std::tie(chunk, peer_id) < std::tie(other.chunk, other.peer_id);
+    }
+};
+
+struct NoticeKey {
+    std::uint16_t peer_id;
+    protocol::PacketType expected_ack;
+    ChunkKey chunk;
+
+    bool operator<(const NoticeKey& other) const {
+        return std::tie(peer_id, expected_ack, chunk) <
+               std::tie(other.peer_id, other.expected_ack, other.chunk);
+    }
+};
+
+struct PendingAnnouncement {
     protocol::PacketType type;
     protocol::Payload payload;
     Clock::time_point deadline;
@@ -62,27 +96,31 @@ struct Download {
 };
 
 struct ReplicaRequest {
-    std::uint16_t target;
     Clock::time_point deadline;
     unsigned retries = 0;
 };
 
-struct State {
+struct CompletedReceive {
+    std::uint32_t chunk_size;
+    Clock::time_point expires_at;
+};
+
+struct FileSharingState {
     file_catalog::Catalog catalog;
     std::filesystem::path storage;
     std::uint16_t self = 0;
     std::set<std::uint16_t> peers;
     std::map<std::uint16_t, peer_timing::Rtt> peer_rtts;
-    std::map<NoticeKey, Notice> notices;
-    std::map<ChunkKey, protocol::Digest> early_hashes;
-    std::map<ChunkKey, std::set<std::uint16_t>> early_owners;
+    std::map<NoticeKey, PendingAnnouncement> pending_announcements;
+    std::map<ChunkKey, protocol::Digest> hashes_waiting_for_metadata;
+    std::map<ChunkKey, std::set<std::uint16_t>> owners_waiting_for_metadata;
     std::optional<Upload> upload;
     std::map<ChunkKey, Fetch> fetches;
     std::map<ChunkKey, std::uint16_t> replication_sources;
     std::map<protocol::Digest, Download> downloads;
-    std::map<std::pair<ChunkKey, std::uint16_t>, std::pair<std::uint32_t, Clock::time_point>> received;
+    std::map<PeerChunk, CompletedReceive> completed_receives;
     std::map<ChunkKey, std::set<std::uint16_t>> placement;
-    std::map<std::pair<ChunkKey, std::uint16_t>, ReplicaRequest> replicas;
+    std::map<PeerChunk, ReplicaRequest> pending_replica_requests;
     std::map<protocol::Digest, Clock::time_point> repair_after;
     Clock::time_point next_repair{};
     bool rebalance_needed = false;
@@ -93,11 +131,11 @@ struct State {
     std::optional<std::uint32_t> preferred_chunk;
 };
 
-void peer_added(State& state, std::uint16_t id, const Send& send);
-void peer_removed(State& state, std::uint16_t id);
-void handle(State& state, const protocol::Datagram& packet, const Send& send);
-void tick(State& state, const Send& send, Clock::time_point now);
-bool command(State& state, const std::string& line, const Send& send);
+void peer_added(FileSharingState& state, std::uint16_t id, const Send& send);
+void peer_removed(FileSharingState& state, std::uint16_t id);
+void handle_file_packet(FileSharingState& state, const protocol::Datagram& packet, const Send& send);
+void service_file_transfers(FileSharingState& state, const Send& send, Clock::time_point now);
+bool handle_file_command(FileSharingState& state, const std::string& line, const Send& send);
 
 } // namespace p2p::peer_files
 
