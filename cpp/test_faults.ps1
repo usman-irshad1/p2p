@@ -150,20 +150,28 @@ try {
     Write-Host 'PASS: catalog ACK retries, selective fragment retry, adaptive chunk RTT, and BUSY handling.'
 
     $receiver = $nodes[3]
-    $corruptPeer = $null
-    foreach ($index in 0..5) {
-        if (Test-Path -LiteralPath (Find-Chunk $receiver $digest $index)) { continue }
-        $owners = @($nodes | Where-Object { Test-Path -LiteralPath (Find-Chunk $_ $digest $index) })
-        if ($owners.Count -ge 2) {
-            $corruptPeer = $owners[0]
-            $corruptIndex = $index
-            break
-        }
-    }
-    if (-not $corruptPeer) { throw 'No chunk with a second replica for the corruption test' }
+    # Index the same single-chunk fixture on two peers. Automatic replica fetches
+    # then cannot race the deliberate corruption in the download test.
+    $corruptPeer = $nodes[0]
+    $alternate = $nodes[1]
+    $corruptIndex = 0
+    $fallbackFixture = Join-Path $root 'fallback-fixture.bin'
+    $fallbackData = [byte[]]::new(32013)
+    [Random]::new(53).NextBytes($fallbackData)
+    [IO.File]::WriteAllBytes($fallbackFixture, $fallbackData)
+    $fallbackDigest = (Get-FileHash -LiteralPath $fallbackFixture).Hash.ToLowerInvariant()
     $assigned = $corruptPeer.Lines | Where-Object { $_ -match '^P2P_TEST_ASSIGNED_ID:\d+$' } | Select-Object -First 1
     $corruptId = $assigned.Split(':')[-1]
-    $corruptPath = Find-Chunk $corruptPeer $digest $corruptIndex
+    $alternateAssigned = $alternate.Lines | Where-Object { $_ -match '^P2P_TEST_ASSIGNED_ID:\d+$' } | Select-Object -First 1
+    $alternateId = $alternateAssigned.Split(':')[-1]
+    Send-Node $corruptPeer ('/index "' + $fallbackFixture + '"')
+    Send-Node $alternate ('/index "' + $fallbackFixture + '"')
+    $filePrefix = $fallbackDigest.Substring(0, 8)
+    Wait-Condition $nodes {
+        ($receiver.Lines -match "^Learned chunk 0 of $filePrefix from peer $corruptId$") -and
+        ($receiver.Lines -match "^Learned chunk 0 of $filePrefix from peer $alternateId$")
+    } 15 'Receiver did not learn both sources for the corruption test'
+    $corruptPath = Find-Chunk $corruptPeer $fallbackDigest $corruptIndex
     $original = [IO.File]::ReadAllBytes($corruptPath)
     $damaged = [byte[]]$original.Clone()
     $damaged[0] = $damaged[0] -bxor 1
@@ -171,14 +179,14 @@ try {
         [IO.File]::WriteAllBytes($corruptPath, $damaged)
         Send-Node $receiver "/test-prefer-owner $corruptId $corruptIndex"
         $fallback = Join-Path $root 'fallback.bin'
-        Send-Node $receiver ('/download ' + $digest + ' "' + $fallback + '"')
+        Send-Node $receiver ('/download ' + $fallbackDigest + ' "' + $fallback + '"')
         Wait-Condition $nodes {
-            $receiver.Lines -match "^P2P_TEST_HASH_MISMATCH:${digest}:${corruptIndex}:$corruptId$"
+            $receiver.Lines -match "^P2P_TEST_HASH_MISMATCH:${fallbackDigest}:${corruptIndex}:$corruptId$"
         } 30 'Download did not reject the damaged replica'
         Wait-Condition $nodes {
             $receiver.Lines -match '^Downloaded and verified file:'
         } 40 'Download did not recover from a damaged replica'
-        if ((Get-FileHash -LiteralPath $fallback).Hash -ine $digest) { throw 'Fallback SHA-256 differs' }
+        if ((Get-FileHash -LiteralPath $fallback).Hash -ine $fallbackDigest) { throw 'Fallback SHA-256 differs' }
     } finally {
         [IO.File]::WriteAllBytes($corruptPath, $original)
     }
