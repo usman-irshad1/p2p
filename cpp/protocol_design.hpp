@@ -18,6 +18,8 @@ inline constexpr std::size_t max_datagram_size = 1024;
 inline constexpr std::size_t max_chat_text_bytes = max_datagram_size - header_size - 8;
 
 using Bytes = std::vector<std::uint8_t>;
+using PeerId = std::uint16_t;
+using ChunkIndex = std::uint32_t;
 using Digest = std::array<std::uint8_t, 32>;
 using Ipv4Address = std::array<std::uint8_t, 4>;
 
@@ -34,8 +36,8 @@ enum class ChunkNakReason : std::uint8_t {
 };
 
 struct Header {
-    std::uint16_t source_id = 0;
-    std::uint16_t destination_id = 0;
+    PeerId source_id = 0;
+    PeerId destination_id = 0;
     PacketType type = PacketType::join;
     std::uint8_t version = protocol_version;
     std::uint16_t flags = 0;
@@ -53,7 +55,7 @@ struct Chat {
 };
 
 struct PeerRecord {
-    std::uint16_t peer_id;
+    PeerId peer_id;
     Ipv4Address ip;
     std::uint16_t port;
 };
@@ -65,7 +67,7 @@ struct Heartbeat {
 
 struct ChunkRef {
     Digest file_id;
-    std::uint32_t chunk_index;
+    ChunkIndex chunk_index;
 };
 
 struct ChunkRequest {
