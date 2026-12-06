@@ -14,14 +14,25 @@
 #include <utility>
 
 namespace p2p::chunk_store {
+
+using std::ifstream;
+using std::invalid_argument;
+using std::ofstream;
+using std::runtime_error;
+using std::size_t;
+using std::string;
+using std::uint32_t;
+using std::uint64_t;
+using std::uint8_t;
+using std::vector;
 namespace {
 
 namespace fs = std::filesystem;
 using protocol::Bytes;
 using protocol::Digest;
-constexpr std::size_t block_size = 65536;
+constexpr size_t block_size = 65536;
 
-void append_hex(std::string& out, std::uint32_t value, unsigned digits) {
+void append_hex(string& out, uint32_t value, unsigned digits) {
     constexpr char hex[] = "0123456789abcdef";
     while (digits != 0) {
         --digits;
@@ -40,7 +51,7 @@ struct StagedFile {
             parent = ".";
         }
         fs::create_directories(parent);
-        static std::atomic<std::uint64_t> next{0};
+        static std::atomic<uint64_t> next{0};
         for (;;) {
             const auto name = ".p2p-stage-" + std::to_string(GetCurrentProcessId()) +
                               "-" + std::to_string(next++);
@@ -78,11 +89,11 @@ struct Sha256 {
 
     Sha256() {
         if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) {
-            throw std::runtime_error("Could not open SHA-256 provider");
+            throw runtime_error("Could not open SHA-256 provider");
         }
         if (BCryptCreateHash(algorithm, &hash, nullptr, 0, nullptr, 0, 0) < 0) {
             BCryptCloseAlgorithmProvider(algorithm, 0);
-            throw std::runtime_error("Could not create SHA-256 hash");
+            throw runtime_error("Could not create SHA-256 hash");
         }
     }
 
@@ -94,47 +105,47 @@ struct Sha256 {
         BCryptCloseAlgorithmProvider(algorithm, 0);
     }
 
-    void update(const std::uint8_t* data, std::size_t length) {
+    void update(const uint8_t* data, size_t length) {
         // BCrypt takes a mutable pointer but does not modify its input buffer.
-        if (BCryptHashData(hash, const_cast<std::uint8_t*>(data), static_cast<ULONG>(length), 0) < 0) {
-            throw std::runtime_error("Could not update SHA-256 hash");
+        if (BCryptHashData(hash, const_cast<uint8_t*>(data), static_cast<ULONG>(length), 0) < 0) {
+            throw runtime_error("Could not update SHA-256 hash");
         }
     }
 
     Digest finish() {
         Digest digest{};
         if (BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0) < 0) {
-            throw std::runtime_error("Could not finalize SHA-256 hash");
+            throw runtime_error("Could not finalize SHA-256 hash");
         }
         return digest;
     }
 };
 
-std::ifstream open_input(const fs::path& path) {
-    std::ifstream input(path, std::ios::binary);
+ifstream open_input(const fs::path& path) {
+    ifstream input(path, std::ios::binary);
     if (!input) {
-        throw std::runtime_error("Could not open input file");
+        throw runtime_error("Could not open input file");
     }
     return input;
 }
 
-std::ofstream open_output(const fs::path& path) {
-    std::ofstream output(path, std::ios::binary);
+ofstream open_output(const fs::path& path) {
+    ofstream output(path, std::ios::binary);
     output.exceptions(std::ios::badbit | std::ios::failbit);
     return output;
 }
 
-using Block = std::array<std::uint8_t, block_size>;
+using Block = std::array<uint8_t, block_size>;
 
-std::size_t read_block(std::istream& input, Block& block, std::size_t limit) {
+size_t read_block(std::istream& input, Block& block, size_t limit) {
     input.read(reinterpret_cast<char*>(block.data()), static_cast<std::streamsize>(limit));
     if (input.bad() || (input.fail() && !input.eof())) {
-        throw std::runtime_error("Could not read input file");
+        throw runtime_error("Could not read input file");
     }
-    return static_cast<std::size_t>(input.gcount());
+    return static_cast<size_t>(input.gcount());
 }
 
-Bytes read_bytes(std::istream& input, std::size_t limit) {
+Bytes read_bytes(std::istream& input, size_t limit) {
     Bytes data;
     Block block;
     while (data.size() < limit && !input.eof()) {
@@ -144,7 +155,7 @@ Bytes read_bytes(std::istream& input, std::size_t limit) {
     return data;
 }
 
-void write_bytes(std::ostream& output, const std::uint8_t* data, std::size_t length) {
+void write_bytes(std::ostream& output, const uint8_t* data, size_t length) {
     while (length != 0) {
         const auto size = std::min(length, block_size);
         output.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(size));
@@ -177,7 +188,7 @@ Digest get_file_id(const fs::path& path) {
 
 Digest hash_bytes(const Bytes& bytes) {
     Sha256 hash;
-    for (std::size_t offset = 0; offset < bytes.size();) {
+    for (size_t offset = 0; offset < bytes.size();) {
         const auto size = std::min(block_size, bytes.size() - offset);
         hash.update(bytes.data() + offset, size);
         offset += size;
@@ -185,18 +196,18 @@ Digest hash_bytes(const Bytes& bytes) {
     return hash.finish();
 }
 
-fs::path get_chunk_path(const fs::path& storage_dir, const Digest& file_id, std::uint32_t chunk_index) {
-    std::string directory;
+fs::path get_chunk_path(const fs::path& storage_dir, const Digest& file_id, uint32_t chunk_index) {
+    string directory;
     directory.reserve(64);
     for (const auto byte : file_id) {
         append_hex(directory, byte, 2);
     }
-    std::string filename;
+    string filename;
     append_hex(filename, chunk_index, 8);
     return storage_dir / directory / (filename + ".chunk");
 }
 
-fs::path store_chunk(const fs::path& storage_dir, const Digest& file_id, std::uint32_t chunk_index,
+fs::path store_chunk(const fs::path& storage_dir, const Digest& file_id, uint32_t chunk_index,
                      const Bytes& chunk_data) {
     const auto destination = get_chunk_path(storage_dir, file_id, chunk_index);
     const StagedFile staged(destination);
@@ -207,57 +218,57 @@ fs::path store_chunk(const fs::path& storage_dir, const Digest& file_id, std::ui
     return destination;
 }
 
-Bytes load_chunk(const fs::path& storage_dir, const Digest& file_id, std::uint32_t chunk_index) {
+Bytes load_chunk(const fs::path& storage_dir, const Digest& file_id, uint32_t chunk_index) {
     auto input = open_input(get_chunk_path(storage_dir, file_id, chunk_index));
-    return read_bytes(input, std::numeric_limits<std::size_t>::max());
+    return read_bytes(input, std::numeric_limits<size_t>::max());
 }
 
-bool has_chunk(const fs::path& storage_dir, const Digest& file_id, std::uint32_t chunk_index) {
+bool has_chunk(const fs::path& storage_dir, const Digest& file_id, uint32_t chunk_index) {
     std::error_code ignored;
     return fs::is_regular_file(get_chunk_path(storage_dir, file_id, chunk_index), ignored);
 }
 
-bool delete_chunk(const fs::path& storage_dir, const Digest& file_id, std::uint32_t chunk_index) {
+bool delete_chunk(const fs::path& storage_dir, const Digest& file_id, uint32_t chunk_index) {
     return has_chunk(storage_dir, file_id, chunk_index) &&
            fs::remove(get_chunk_path(storage_dir, file_id, chunk_index));
 }
 
-std::vector<std::uint32_t> split_and_store_file(const fs::path& source_path, const fs::path& storage_dir,
-                                               const Digest& file_id, std::uint32_t chunk_size) {
+vector<uint32_t> split_and_store_file(const fs::path& source_path, const fs::path& storage_dir,
+                                               const Digest& file_id, uint32_t chunk_size) {
     if (chunk_size == 0) {
-        throw std::invalid_argument("Chunk size must be positive");
+        throw invalid_argument("Chunk size must be positive");
     }
     auto source = open_input(source_path);
-    std::vector<std::uint32_t> indices;
+    vector<uint32_t> indices;
     for (;;) {
         const auto data = read_bytes(source, chunk_size);
         if (data.empty()) {
             return indices;
         }
-        if (indices.size() > std::numeric_limits<std::uint32_t>::max()) {
+        if (indices.size() > std::numeric_limits<uint32_t>::max()) {
             throw std::overflow_error("Chunk index exceeds uint32");
         }
-        const auto index = static_cast<std::uint32_t>(indices.size());
+        const auto index = static_cast<uint32_t>(indices.size());
         store_chunk(storage_dir, file_id, index, data);
         indices.push_back(index);
     }
 }
 
-fs::path assemble_file(const fs::path& storage_dir, const Digest& file_id, std::uint64_t chunk_count,
+fs::path assemble_file(const fs::path& storage_dir, const Digest& file_id, uint64_t chunk_count,
                        const fs::path& destination_path) {
-    if (chunk_count > std::uint64_t{1} + std::numeric_limits<std::uint32_t>::max()) {
-        throw std::invalid_argument("Chunk count exceeds the addressable index range");
+    if (chunk_count > uint64_t{1} + std::numeric_limits<uint32_t>::max()) {
+        throw invalid_argument("Chunk count exceeds the addressable index range");
     }
     const StagedFile staged(destination_path);
     auto output = open_output(staged.path);
     Sha256 hash;
-    for (std::uint64_t index = 0; index < chunk_count; ++index) {
-        auto input = open_input(get_chunk_path(storage_dir, file_id, static_cast<std::uint32_t>(index)));
+    for (uint64_t index = 0; index < chunk_count; ++index) {
+        auto input = open_input(get_chunk_path(storage_dir, file_id, static_cast<uint32_t>(index)));
         read_and_hash(input, hash, &output);
     }
     output.close();
     if (hash.finish() != file_id) {
-        throw std::invalid_argument("Reassembled file SHA-256 does not match file_id");
+        throw invalid_argument("Reassembled file SHA-256 does not match file_id");
     }
     staged.publish(destination_path);
     return destination_path;
