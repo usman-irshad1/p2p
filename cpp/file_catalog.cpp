@@ -10,16 +10,13 @@
 
 namespace p2p::file_catalog {
 
+using namespace std;
+
 namespace fs = std::filesystem;
 
-using std::invalid_argument;
-using std::uint16_t;
-using std::uint32_t;
-using std::uint64_t;
-using std::vector;
 namespace {
 
-void validate_filename(const std::string& filename) {
+void validate_filename(const string& filename) {
     if (filename.empty() || filename.size() > 65535 ||
         MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, filename.data(),
                             static_cast<int>(filename.size()), nullptr, 0) == 0) {
