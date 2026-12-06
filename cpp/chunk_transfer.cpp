@@ -346,6 +346,29 @@ void request_fetch(const FileSharingState& state, const ChunkKey& chunk, Fetch& 
     fetch.resend = now + peer_rto(state, fetch.source);
 }
 
+catalog::PeerIds fetch_candidates(const FileSharingState& state, const ChunkKey& chunk) {
+    auto candidates = catalog::get_chunk_owners(state.catalog, chunk.file_id, chunk.index);
+    const auto replica_source = state.replication_sources.find(chunk);
+    if (replica_source != state.replication_sources.end()) {
+        candidates.insert(candidates.begin(), replica_source->second);
+        return candidates;
+    }
+    if (candidates.empty()) {
+        return candidates;
+    }
+
+    // Start different chunks at different owners to spread the requests.
+    const auto first = candidates.begin() + chunk.index % candidates.size();
+    std::rotate(candidates.begin(), first, candidates.end());
+    if (state.preferred_source && (!state.preferred_chunk || *state.preferred_chunk == chunk.index)) {
+        const auto preferred = std::find(candidates.begin(), candidates.end(), state.preferred_source);
+        if (preferred != candidates.end()) {
+            std::rotate(candidates.begin(), preferred, preferred + 1);
+        }
+    }
+    return candidates;
+}
+
 void advance_chunk_fetches(FileSharingState& state, const Send& send, Clock::time_point now) {
     map<PeerId, int> active_fetches_by_source;
     for (auto& [chunk, fetch] : state.fetches) {
@@ -359,53 +382,46 @@ void advance_chunk_fetches(FileSharingState& state, const Send& send, Clock::tim
     for (auto it = state.fetches.begin(); it != state.fetches.end();) {
         const auto& chunk = it->first;
         auto& fetch = it->second;
-        const auto size = expected_size(state.catalog.files.at(chunk.file_id), chunk.index);
         if (fetch.source == 0) {
-            auto candidates = catalog::get_chunk_owners(state.catalog, chunk.file_id, chunk.index);
-            const auto replica_source = state.replication_sources.find(chunk);
-            if (replica_source != state.replication_sources.end()) {
-                candidates.insert(candidates.begin(), replica_source->second);
-            } else if (!candidates.empty()) {
-                const auto first_candidate = chunk.index % candidates.size();
-                std::rotate(candidates.begin(), candidates.begin() + first_candidate, candidates.end());
-                if (state.preferred_source && (!state.preferred_chunk || *state.preferred_chunk == chunk.index)) {
-                    const auto preferred = std::find(candidates.begin(), candidates.end(), state.preferred_source);
-                    if (preferred != candidates.end()) {
-                        std::rotate(candidates.begin(), preferred, preferred + 1);
-                    }
-                }
-            }
-            for (const auto owner : candidates) {
-                if (state.peers.count(owner) && active_fetches_by_source[owner] < max_fetches_per_source &&
-                    !fetch.tried.count(owner)) {
-                    fetch.source = owner;
-                    fetch.tried.insert(owner);
-                    fetch.deadline = now + progress_timeout(state, owner);
-                    fetch.resend = now;
-                    ++active_fetches_by_source[owner];
-                    break;
-                }
-            }
-            if (fetch.source == 0 && !fetch.tried.empty() && now >= fetch.resend) {
-                if (++fetch.passes == 3) {
-                    if (replica_source != state.replication_sources.end()) {
-                        state.replication_sources.erase(replica_source);
-                    }
-                    const auto download = state.downloads.find(chunk.file_id);
-                    if (download != state.downloads.end()) {
-                        download->second.deadline = now;
-                    }
-                    it = state.fetches.erase(it);
+            for (const auto owner : fetch_candidates(state, chunk)) {
+                if (!state.peers.count(owner) || active_fetches_by_source[owner] >= max_fetches_per_source ||
+                    fetch.tried.count(owner)) {
                     continue;
                 }
-                fetch.tried.clear();
-                fetch.resend = now + 500ms;
+                fetch.source = owner;
+                fetch.tried.insert(owner);
+                fetch.deadline = now + progress_timeout(state, owner);
+                fetch.resend = now;
+                ++active_fetches_by_source[owner];
+                break;
             }
         }
-        if (fetch.source != 0 && now >= fetch.resend) {
-            request_fetch(state, chunk, fetch, size, send, now);
+
+        if (fetch.source != 0) {
+            if (now >= fetch.resend) {
+                const auto& file = state.catalog.files.at(chunk.file_id);
+                request_fetch(state, chunk, fetch, expected_size(file, chunk.index), send, now);
+            }
+            ++it;
+            continue;
         }
-        ++it;
+        if (fetch.tried.empty() || now < fetch.resend) {
+            ++it;
+            continue;
+        }
+        if (++fetch.passes < 3) {
+            fetch.tried.clear();
+            fetch.resend = now + 500ms;
+            ++it;
+            continue;
+        }
+
+        state.replication_sources.erase(chunk);
+        const auto download = state.downloads.find(chunk.file_id);
+        if (download != state.downloads.end()) {
+            download->second.deadline = now;
+        }
+        it = state.fetches.erase(it);
     }
 }
 
