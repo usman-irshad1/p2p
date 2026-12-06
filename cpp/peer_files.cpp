@@ -12,21 +12,10 @@
 
 namespace p2p::peer_files {
 
+using namespace std;
+
 namespace chrono = std::chrono;
 
-using std::invalid_argument;
-using std::map;
-using std::optional;
-using std::runtime_error;
-using std::set;
-using std::size_t;
-using std::string;
-using std::string_view;
-using std::uint16_t;
-using std::uint32_t;
-using std::uint64_t;
-using std::uint8_t;
-using std::vector;
 namespace {
 
 namespace wire = p2p::protocol;
@@ -39,23 +28,22 @@ using wire::PacketType;
 using namespace std::chrono_literals;
 
 constexpr uint32_t chunk_size = 256 * 1024;
-constexpr unsigned notice_retries = 5;
+constexpr int notice_retries = 5;
 constexpr uint32_t fragment_size = wire::max_datagram_size - wire::header_size - 44;
-constexpr unsigned window_size = 32;
-constexpr unsigned max_fetches = 4;
-constexpr unsigned max_fetches_per_source = 2;
-constexpr unsigned max_window_rounds = 8;
-constexpr unsigned burst_size = 4;
+constexpr size_t max_fetches = 4;
+constexpr int max_fetches_per_source = 2;
+constexpr int max_window_rounds = 8;
+constexpr int burst_size = 4;
 constexpr auto burst_interval = 5ms;
 constexpr auto min_chunk_rto = 500ms;
 
-chrono::milliseconds peer_rto(const FileSharingState& state, uint16_t peer) {
+chrono::milliseconds peer_rto(const FileSharingState& state, PeerId peer) {
     const auto found = state.peer_rtts.find(peer);
     const auto rto = found == state.peer_rtts.end() ? timing::initial_rto : found->second.timeout;
     return chrono::duration_cast<chrono::milliseconds>(rto);
 }
 
-chrono::milliseconds progress_timeout(const FileSharingState& state, uint16_t peer) {
+chrono::milliseconds progress_timeout(const FileSharingState& state, PeerId peer) {
     return max_window_rounds * std::max(min_chunk_rto, peer_rto(state, peer)) + 3s;
 }
 
@@ -74,8 +62,8 @@ string trace_time(Clock::time_point now) {
     if (!diag::enabled()) {
         return {};
     }
-    std::ostringstream text;
-    text << std::fixed << std::setprecision(9) << timing::Seconds(now.time_since_epoch()).count();
+    ostringstream text;
+    text << fixed << std::setprecision(9) << timing::Seconds(now.time_since_epoch()).count();
     return text.str();
 }
 
@@ -87,18 +75,18 @@ wire::ChunkRef chunk_reference(const ChunkKey& chunk) {
     return {chunk.file_id, chunk.index};
 }
 
-using Placement = vector<set<uint16_t>>;
+using Placement = vector<set<PeerId>>;
 
 Placement plan_owners(const wire::Digest& id, uint64_t count,
-                      const set<uint16_t>& participants) {
+                      const set<PeerId>& participants) {
     if (participants.size() < 3 || count < 2) {
         return {};
     }
     // Hash the same file ID, chunk index, and peer ID as the Python peer.
-    using Ranking = vector<std::pair<wire::Digest, uint16_t>>;
+    using Ranking = vector<std::pair<wire::Digest, PeerId>>;
     vector<Ranking> rankings;
     Placement placement;
-    map<uint16_t, uint64_t> held;
+    map<PeerId, uint64_t> held;
     for (uint64_t index = 0; index < count; ++index) {
         wire::Bytes bytes(id.begin(), id.end());
         for (unsigned shift : {24u, 16u, 8u, 0u}) {
@@ -158,7 +146,7 @@ Placement plan_owners(const wire::Digest& id, uint64_t count,
     return placement;
 }
 
-void request_replica(FileSharingState& state, const ChunkKey& chunk, uint16_t target,
+void request_replica(FileSharingState& state, const ChunkKey& chunk, PeerId target,
                      const Send& send, Clock::time_point now) {
     if (state.pending_replica_requests.try_emplace(PeerChunk{chunk, target},
                                                    ReplicaRequest{now + 2s}).second) {
@@ -166,7 +154,7 @@ void request_replica(FileSharingState& state, const ChunkKey& chunk, uint16_t ta
     }
 }
 
-void send_notice(FileSharingState& state, uint16_t peer, PacketType type, PacketType ack,
+void send_notice(FileSharingState& state, PeerId peer, PacketType type, PacketType ack,
                  const ChunkKey& chunk, wire::Payload payload, const Send& send) {
     const auto inserted = state.pending_announcements.try_emplace(NoticeKey{peer, ack, chunk},
         PendingAnnouncement{type, std::move(payload), Clock::now() + 1s});
@@ -175,7 +163,7 @@ void send_notice(FileSharingState& state, uint16_t peer, PacketType type, Packet
     }
 }
 
-void announce_file(FileSharingState& state, uint16_t peer, const catalog::FileMetadata& file,
+void announce_file(FileSharingState& state, PeerId peer, const catalog::FileMetadata& file,
                    const Send& send) {
     const auto& id = file.record.file_id;
     send_notice(state, peer, PacketType::file_list, PacketType::file_list_ack,
@@ -192,11 +180,11 @@ void announce_file(FileSharingState& state, uint16_t peer, const catalog::FileMe
     }
 }
 
-void learn_owner(FileSharingState& state, const ChunkKey& chunk, uint16_t sender) {
+void learn_owner(FileSharingState& state, const ChunkKey& chunk, PeerId sender) {
     state.pending_replica_requests.erase({chunk, sender});
     if (catalog::add_chunk_owner(state.catalog, chunk.file_id, chunk.index, sender)) {
         state.rebalance_needed = true;
-        std::cout << "Learned chunk " << chunk.index << " of " << hex(chunk.file_id).substr(0, 8)
+        cout << "Learned chunk " << chunk.index << " of " << hex(chunk.file_id).substr(0, 8)
                   << " from peer " << sender << '\n';
     }
     // The indexer keeps a temporary copy until two peers confirm the replicas.
@@ -285,16 +273,16 @@ void index_file(FileSharingState& state, const fs::path& path, const Send& send)
             }
         }
     }
-    std::cout << "Stored " << indices.size() << " chunks for " << record.filename
+    cout << "Stored " << indices.size() << " chunks for " << record.filename
               << " (file ID " << hex(id) << ").\n";
 }
 
-void send_nak(uint16_t peer, const ChunkKey& chunk, wire::ChunkNakReason reason,
+void send_nak(PeerId peer, const ChunkKey& chunk, wire::ChunkNakReason reason,
               const Send& send) {
     send(peer, PacketType::chunk_nak, wire::ChunkNak{chunk_reference(chunk), reason});
 }
 
-void start_upload(FileSharingState& state, uint16_t sender, const wire::ChunkRequest& request,
+void start_upload(FileSharingState& state, PeerId sender, const wire::ChunkRequest& request,
                   const Send& send, Clock::time_point now) {
     const auto chunk = chunk_key(request.chunk);
     if (state.upload && state.upload->destination == sender && state.upload->chunk == chunk) {
@@ -310,7 +298,7 @@ void start_upload(FileSharingState& state, uint16_t sender, const wire::ChunkReq
     }
     const auto end = uint64_t{request.start_offset} + request.length;
     if (request.start_offset % fragment_size != 0 || request.length == 0 ||
-        end > data.size() || data.size() > std::numeric_limits<uint32_t>::max()) {
+        end > data.size() || data.size() > numeric_limits<uint32_t>::max()) {
         send_nak(sender, chunk, wire::ChunkNakReason::not_stored, send);
         return;
     }
@@ -350,8 +338,8 @@ void start_upload(FileSharingState& state, uint16_t sender, const wire::ChunkReq
     upload.destination = sender;
     upload.chunk = chunk;
     upload.data = std::move(data);
-    upload.begin = request.start_offset;
-    upload.end = end;
+    upload.window_start = request.start_offset;
+    upload.request_end = end;
     upload.requested_fragments = (request.length + uint64_t{fragment_size} - 1) / fragment_size;
     upload.deadline = begin_at;
     state.upload.emplace(std::move(upload));
@@ -359,7 +347,12 @@ void start_upload(FileSharingState& state, uint16_t sender, const wire::ChunkReq
 }
 
 uint64_t upload_window_end(const Upload& upload) {
-    return std::min(upload.end, upload.begin + fragment_size * window_size);
+    return std::min(upload.request_end, upload.window_start + fragment_size * fragments_per_window);
+}
+
+int window_fragment_count(const Upload& upload) {
+    const auto bytes_in_window = upload_window_end(upload) - upload.window_start;
+    return static_cast<int>((bytes_in_window + fragment_size - 1) / fragment_size);
 }
 
 void advance_upload(FileSharingState& state, const Send& send, Clock::time_point now) {
@@ -367,21 +360,17 @@ void advance_upload(FileSharingState& state, const Send& send, Clock::time_point
         return;
     }
     auto& upload = *state.upload;
-    auto first_unacknowledged = upload.begin;
-    const auto current_window_end = upload_window_end(upload);
-    while (first_unacknowledged < current_window_end &&
-           upload.acknowledged.count(static_cast<uint32_t>(first_unacknowledged))) {
-        first_unacknowledged += fragment_size;
-    }
-    if (first_unacknowledged >= current_window_end) {
-        upload.begin = current_window_end;
-        upload.acknowledged.clear();
-        upload.sent.clear();
+    const int fragment_count = window_fragment_count(upload);
+    const bool window_complete = std::all_of(upload.window.begin(), upload.window.begin() + fragment_count,
+        [](const auto& fragment) { return fragment.acknowledged; });
+    if (window_complete) {
+        upload.window_start = upload_window_end(upload);
+        upload.window = {};
         upload.rounds = 0;
         upload.sending = false;
         upload.deadline = now;
     }
-    const bool upload_complete = upload.begin == upload.end;
+    const bool upload_complete = upload.window_start == upload.request_end;
     const bool retry_limit_reached = !upload.sending && now >= upload.deadline &&
                                      upload.rounds == max_window_rounds;
     if (upload_complete || retry_limit_reached) {
@@ -396,27 +385,29 @@ void advance_upload(FileSharingState& state, const Send& send, Clock::time_point
             return;
         }
         ++upload.rounds;
-        upload.cursor = upload.begin;
+        upload.next_fragment = 0;
         upload.next_burst = now;
         upload.sending = true;
     }
     if (now < upload.next_burst) {
         return;
     }
-    const auto window_end = upload_window_end(upload);
-    unsigned sent_in_burst = 0;
-    while (upload.cursor < window_end && sent_in_burst < burst_size) {
-        const auto offset = upload.cursor;
-        upload.cursor += fragment_size;
-        const auto offset32 = static_cast<uint32_t>(offset);
-        if (upload.acknowledged.count(offset32)) {
+    const int fragments_in_window = window_fragment_count(upload);
+    int sent_in_burst = 0;
+    while (upload.next_fragment < fragments_in_window && sent_in_burst < burst_size) {
+        const int index = upload.next_fragment++;
+        auto& fragment = upload.window[index];
+        if (fragment.acknowledged) {
             continue;
         }
-        const auto sent = upload.sent.try_emplace(offset32, Upload::FragmentTiming{now});
-        if (!sent.second) {
-            sent.first->second.retransmitted = true;
+        const auto offset = upload.window_start + index * fragment_size;
+        if (fragment.sent) {
+            fragment.retransmitted = true;
             diag::trace("P2P_TEST_CHUNK_RETRANSMIT:", upload.destination, ":", hex(upload.chunk.file_id),
                         ":", upload.chunk.index, ":", offset);
+        } else {
+            fragment.sent = true;
+            fragment.first_sent = now;
         }
         ++sent_in_burst;
         if (diag::enabled() && !state.dropped_fragment &&
@@ -428,10 +419,11 @@ void advance_upload(FileSharingState& state, const Send& send, Clock::time_point
         }
         const auto stop = std::min<uint64_t>(upload.data.size(), offset + fragment_size);
         send(upload.destination, PacketType::chunk_data,
-            wire::ChunkData{chunk_reference(upload.chunk), offset32, static_cast<uint32_t>(upload.data.size()),
+            wire::ChunkData{chunk_reference(upload.chunk), static_cast<uint32_t>(offset),
+                            static_cast<uint32_t>(upload.data.size()),
                             wire::Bytes(upload.data.begin() + offset, upload.data.begin() + stop)});
     }
-    if (upload.cursor < window_end) {
+    if (upload.next_fragment < fragments_in_window) {
         upload.next_burst = now + burst_interval;
     } else {
         upload.sending = false;
@@ -439,7 +431,7 @@ void advance_upload(FileSharingState& state, const Send& send, Clock::time_point
     }
 }
 
-void accept_chunk_ack(FileSharingState& state, uint16_t sender, const wire::ChunkAck& ack,
+void accept_chunk_ack(FileSharingState& state, PeerId sender, const wire::ChunkAck& ack,
                       Clock::time_point now) {
     if (!state.upload || state.upload->destination != sender || state.upload->chunk != chunk_key(ack.chunk)) {
         return;
@@ -451,16 +443,23 @@ void accept_chunk_ack(FileSharingState& state, uint16_t sender, const wire::Chun
     }
     // A retransmitted fragment may be ACKed for either send, so skip its RTT sample.
     bool sampled = false;
-    for (const auto& [offset, sent] : upload.sent) {
+    const int fragment_count = window_fragment_count(upload);
+    for (int index = 0; index < fragment_count; ++index) {
+        auto& fragment = upload.window[index];
+        if (!fragment.sent || fragment.acknowledged) {
+            continue;
+        }
+        const auto offset = upload.window_start + index * fragment_size;
         bool acknowledged = offset < ack.cumulative_offset;
         if (!acknowledged) {
             const auto bit = (offset - ack.cumulative_offset) / fragment_size;
-            acknowledged = bit < window_size && (ack.bitmap & (uint32_t{1} << bit));
+            acknowledged = bit < fragments_per_window && (ack.bitmap & (uint32_t{1} << bit));
         }
-        if (acknowledged && upload.acknowledged.insert(offset).second) {
+        if (acknowledged) {
+            fragment.acknowledged = true;
             ++upload.acknowledged_count;
-            if (!sampled && !sent.retransmitted) {
-                timing::observe(state.peer_rtts[sender], timing::Seconds(now - sent.first_sent));
+            if (!sampled && !fragment.retransmitted) {
+                timing::observe(state.peer_rtts[sender], timing::Seconds(now - fragment.first_sent));
                 sampled = true;
                 diag::trace("P2P_TEST_CHUNK_RTT:", sender, ":", peer_rto(state, sender).count());
             }
@@ -481,7 +480,7 @@ void advertise_have(FileSharingState& state, const ChunkKey& chunk, const Send& 
     }
 }
 
-void accept_fragment(FileSharingState& state, uint16_t sender, const wire::ChunkData& data,
+void accept_fragment(FileSharingState& state, PeerId sender, const wire::ChunkData& data,
                      const Send& send, Clock::time_point now) {
     const auto chunk = chunk_key(data.chunk);
     const auto found = state.fetches.find(chunk);
@@ -521,7 +520,7 @@ void accept_fragment(FileSharingState& state, uint16_t sender, const wire::Chunk
         fetch.contiguous += static_cast<uint32_t>(part->second.size());
     }
     uint32_t bitmap = 0;
-    for (unsigned bit = 0; bit < window_size; ++bit) {
+    for (int bit = 0; bit < fragments_per_window; ++bit) {
         const auto offset = uint64_t{fetch.contiguous} + bit * fragment_size;
         if (offset < size && fetch.fragments.count(static_cast<uint32_t>(offset))) {
             bitmap |= uint32_t{1} << bit;
@@ -541,7 +540,7 @@ void accept_fragment(FileSharingState& state, uint16_t sender, const wire::Chunk
         fetch.fragments.clear();
         fetch.contiguous = 0;
         fetch.source = 0;
-        std::cout << "Chunk " << chunk.index << " hash mismatch from peer " << sender << '\n';
+        cout << "Chunk " << chunk.index << " hash mismatch from peer " << sender << '\n';
         diag::trace("P2P_TEST_HASH_MISMATCH:", hex(chunk.file_id), ":", chunk.index, ":", sender);
         return;
     }
@@ -559,8 +558,8 @@ void accept_fragment(FileSharingState& state, uint16_t sender, const wire::Chunk
             advertise_have(state, chunk, send);
             state.replication_sources.erase(chunk);
         }
-    } catch (const std::exception& error) {
-        std::cerr << "Could not store received chunk: " << error.what() << '\n';
+    } catch (const exception& error) {
+        cerr << "Could not store received chunk: " << error.what() << '\n';
         state.fetches.erase(found);
         return;
     }
@@ -598,7 +597,7 @@ bool may_store_replica(const FileSharingState& state, const ChunkKey& chunk, con
 }
 
 void advance_chunk_fetches(FileSharingState& state, const Send& send, Clock::time_point now) {
-    map<uint16_t, unsigned> active_fetches_by_source;
+    map<PeerId, int> active_fetches_by_source;
     for (auto& [chunk, fetch] : state.fetches) {
         if (fetch.source != 0 && now < fetch.deadline) {
             ++active_fetches_by_source[fetch.source];
@@ -667,9 +666,9 @@ void finish_download(FileSharingState& state, const wire::Digest& id, const Down
             throw runtime_error("No source made progress before the download timed out");
         }
         store::assemble_file(download.staging, id, file.chunk_count, download.destination);
-        std::cout << "Downloaded and verified file: " << download.destination.u8string() << '\n';
-    } catch (const std::exception& error) {
-        std::cerr << "Download failed: " << error.what() << '\n';
+        cout << "Downloaded and verified file: " << download.destination.u8string() << '\n';
+    } catch (const exception& error) {
+        cerr << "Download failed: " << error.what() << '\n';
     }
     for (const auto index : download.completed) {
         std::error_code ignored;
@@ -765,8 +764,8 @@ void schedule_replicas(FileSharingState& state) {
     }
 }
 
-map<uint16_t, uint64_t> owner_counts(const catalog::FileMetadata& file) {
-    map<uint16_t, uint64_t> counts;
+map<PeerId, uint64_t> owner_counts(const catalog::FileMetadata& file) {
+    map<PeerId, uint64_t> counts;
     for (const auto& entry : file.chunk_owners) {
         for (const auto owner : entry.second) {
             ++counts[owner];
@@ -802,7 +801,7 @@ void repair_under_replicated_chunks(FileSharingState& state, const Send& send, C
             if (pending != state.pending_replica_requests.end() && pending->first.chunk == chunk) {
                 continue;
             }
-            optional<std::pair<uint64_t, uint16_t>> target;
+            optional<std::pair<uint64_t, PeerId>> target;
             for (const auto peer : state.peers) {
                 const auto rank = std::make_pair(held[peer], peer);
                 if (held[peer] + 1 < file.chunk_count &&
@@ -814,7 +813,7 @@ void repair_under_replicated_chunks(FileSharingState& state, const Send& send, C
             if (target) {
                 request_replica(state, chunk, target->second, send, now);
                 ++held[target->second];
-                std::cout << "Requested replacement replica for chunk " << index
+                cout << "Requested replacement replica for chunk " << index
                           << " from peer " << target->second << '\n';
             }
         }
@@ -857,7 +856,7 @@ void rebalance_local_replicas(FileSharingState& state) {
     }
 }
 
-void receive_replica_request(FileSharingState& state, uint16_t sender, const ChunkKey& chunk,
+void receive_replica_request(FileSharingState& state, PeerId sender, const ChunkKey& chunk,
                              const Send& send) {
     const auto file = state.catalog.files.find(chunk.file_id);
     if (file != state.catalog.files.end() && chunk.index >= file->second.chunk_count) {
@@ -918,7 +917,7 @@ void download_command(FileSharingState& state, const string& args) {
 
 } // namespace
 
-void peer_added(FileSharingState& state, uint16_t id, const Send& send) {
+void peer_added(FileSharingState& state, PeerId id, const Send& send) {
     state.peers.insert(id);
     state.rebalance_needed = true;
     for (const auto& [file_id, file] : state.catalog.files) {
@@ -926,7 +925,7 @@ void peer_added(FileSharingState& state, uint16_t id, const Send& send) {
     }
 }
 
-void peer_removed(FileSharingState& state, uint16_t id) {
+void peer_removed(FileSharingState& state, PeerId id) {
     state.peers.erase(id);
     state.peer_rtts.erase(id);
     catalog::remove_peer(state.catalog, id);
@@ -977,7 +976,7 @@ void handle_file_packet(FileSharingState& state, const wire::Datagram& packet, c
             apply_buffered_announcements(state, file.file_id);
             send(sender, PacketType::file_list_ack, file.file_id);
         }
-        std::cout << "Received FILE_LIST from peer " << sender << ": "
+        cout << "Received FILE_LIST from peer " << sender << ": "
                   << files.size() << " file record(s)\n";
         break;
     }
@@ -1098,14 +1097,18 @@ void service_file_transfers(FileSharingState& state, const Send& send, Clock::ti
 }
 
 bool handle_file_command(FileSharingState& state, const string& line, const Send& send) {
-    if (diag::enabled() && line.rfind("/test-prefer-owner ", 0) == 0) {
+    constexpr string_view prefer_owner = "/test-prefer-owner ";
+    constexpr string_view index_file_command = "/index ";
+    constexpr string_view download = "/download";
+
+    if (diag::enabled() && line.compare(0, prefer_owner.size(), prefer_owner) == 0) {
         const auto parse = [](string_view text, auto& value) {
             const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
             return result.ec == std::errc{} && result.ptr == text.data() + text.size();
         };
-        const string_view args(line.data() + 19, line.size() - 19);
+        const auto args = string_view(line).substr(prefer_owner.size());
         const auto split = args.find(' ');
-        uint16_t peer = 0;
+        PeerId peer = 0;
         uint32_t index = 0;
         if (!parse(args.substr(0, split), peer) || peer == 0 || peer > catalog::max_peer_id ||
             (split != string_view::npos && !parse(args.substr(split + 1), index))) {
@@ -1115,36 +1118,47 @@ bool handle_file_command(FileSharingState& state, const string& line, const Send
         state.preferred_chunk = split == string_view::npos ? std::nullopt : optional{index};
         diag::trace("P2P_TEST_PREFERRED_OWNER_SET:", peer,
                     state.preferred_chunk ? ":" + std::to_string(index) : "");
-    } else if (line == "/files") {
+        return true;
+    }
+
+    if (line == "/files") {
         const auto& files = state.catalog.files;
         if (files.empty()) {
-            std::cout << "File catalog is empty.\n";
+            cout << "File catalog is empty.\n";
+            return true;
         }
         for (const auto& [id, file] : files) {
-            std::cout << file.record.filename << ": " << file.record.file_size << " bytes, "
+            cout << file.record.filename << ": " << file.record.file_size << " bytes, "
                       << file.chunk_count << " chunks, file_id=" << hex(id) << '\n';
             for (const auto& [index, owners] : file.chunk_owners) {
-                std::cout << "  chunk " << index << ": peers (";
+                cout << "  chunk " << index << ": peers (";
                 for (auto owner = owners.begin(); owner != owners.end(); ++owner) {
                     if (owner != owners.begin()) {
-                        std::cout << ", ";
+                        cout << ", ";
                     }
-                    std::cout << *owner;
+                    cout << *owner;
                 }
                 if (owners.size() == 1) {
-                    std::cout << ',';
+                    cout << ',';
                 }
-                std::cout << ")\n";
+                cout << ")\n";
             }
         }
-    } else if (line.rfind("/index ", 0) == 0) {
-        index_file(state, command_path(line.substr(7)), send);
-    } else if (line == "/download" || line.rfind("/download ", 0) == 0) {
-        download_command(state, line.substr(9));
-    } else {
-        return false;
+        return true;
     }
-    return true;
+
+    if (line.compare(0, index_file_command.size(), index_file_command) == 0) {
+        index_file(state, command_path(line.substr(index_file_command.size())), send);
+        return true;
+    }
+
+    if (line == download || (line.size() > download.size() && line[download.size()] == ' ' &&
+                             line.compare(0, download.size(), download) == 0)) {
+        download_command(state, line.substr(download.size()));
+        return true;
+    }
+
+    return false;
 }
 
 } // namespace p2p::peer_files
