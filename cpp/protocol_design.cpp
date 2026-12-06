@@ -8,14 +8,8 @@
 
 namespace p2p::protocol {
 
-using std::invalid_argument;
-using std::size_t;
-using std::string;
-using std::string_view;
-using std::uint16_t;
-using std::uint32_t;
-using std::uint64_t;
-using std::uint8_t;
+using namespace std;
+
 namespace {
 
 constexpr size_t max_payload_size = max_datagram_size - header_size;
@@ -198,7 +192,7 @@ Payload read_payload(PacketType type, Reader& in) {
     case PacketType::leave:
     case PacketType::ack:
     case PacketType::peer_list_req:
-        return std::monostate{};
+        return monostate{};
     case PacketType::chat: {
         const auto session = in.number<uint32_t>();
         const auto sequence = in.number<uint32_t>();
@@ -299,7 +293,7 @@ Bytes encode_payload(PacketType type, const Payload& payload) {
     case PacketType::leave:
     case PacketType::ack:
     case PacketType::peer_list_req:
-        payload_as<std::monostate>(payload);
+        payload_as<monostate>(payload);
         break;
     case PacketType::chat: {
         const auto& chat = payload_as<Chat>(payload);
@@ -466,7 +460,7 @@ Bytes make_ack_for_chat(const Bytes& chat_datagram, uint16_t receiver_id) {
     return make_ack_datagram(receiver_id, header.source_id, header.seq_no);
 }
 
-Bytes reassemble_chunk(std::vector<ChunkData> fragments) {
+Bytes reassemble_chunk(vector<ChunkData> fragments) {
     require(!fragments.empty(), "No chunk fragments");
     std::stable_sort(fragments.begin(), fragments.end(), [](const auto& left, const auto& right) {
         return left.fragment_offset < right.fragment_offset;
