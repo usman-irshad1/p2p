@@ -2,6 +2,7 @@
 #define P2P_PEER_FILES_HPP
 
 #include "file_catalog.hpp"
+#include "peer_timing.hpp"
 
 #include <chrono>
 #include <functional>
@@ -23,14 +24,24 @@ struct Notice {
 };
 
 struct Upload {
+    struct FragmentTiming {
+        Clock::time_point first_sent;
+        bool retransmitted = false;
+    };
     std::uint16_t destination;
     ChunkKey chunk;
     protocol::Bytes data;
     std::uint64_t begin;
     std::uint64_t end;
     std::set<std::uint32_t> acknowledged;
+    std::map<std::uint32_t, FragmentTiming> sent;
+    std::uint64_t cursor = 0;
     Clock::time_point deadline = Clock::time_point::min();
+    Clock::time_point next_burst = Clock::time_point::min();
     unsigned rounds = 0;
+    bool sending = false;
+    std::size_t acknowledged_count = 0;
+    std::size_t requested_fragments = 0;
 };
 
 struct Fetch {
@@ -40,7 +51,7 @@ struct Fetch {
     std::uint32_t contiguous = 0;
     Clock::time_point deadline;
     Clock::time_point resend;
-    unsigned attempts = 0;
+    unsigned passes = 0;
 };
 
 struct Download {
@@ -61,7 +72,7 @@ struct State {
     std::filesystem::path storage;
     std::uint16_t self = 0;
     std::set<std::uint16_t> peers;
-    std::map<std::uint16_t, std::chrono::milliseconds> peer_rtos;
+    std::map<std::uint16_t, peer_timing::Rtt> peer_rtts;
     std::map<NoticeKey, Notice> notices;
     std::map<ChunkKey, protocol::Digest> early_hashes;
     std::map<ChunkKey, std::set<std::uint16_t>> early_owners;
@@ -75,6 +86,11 @@ struct State {
     std::map<protocol::Digest, Clock::time_point> repair_after;
     Clock::time_point next_repair{};
     bool rebalance_needed = false;
+    bool dropped_fragment = false;
+    bool forced_busy = false;
+    bool held_upload = false;
+    std::uint16_t preferred_source = 0;
+    std::optional<std::uint32_t> preferred_chunk;
 };
 
 void peer_added(State& state, std::uint16_t id, const Send& send);
