@@ -15,16 +15,8 @@
 
 namespace p2p::chunk_store {
 
-using std::ifstream;
-using std::invalid_argument;
-using std::ofstream;
-using std::runtime_error;
-using std::size_t;
-using std::string;
-using std::uint32_t;
-using std::uint64_t;
-using std::uint8_t;
-using std::vector;
+using namespace std;
+
 namespace {
 
 namespace fs = std::filesystem;
@@ -51,7 +43,7 @@ struct StagedFile {
             parent = ".";
         }
         fs::create_directories(parent);
-        static std::atomic<uint64_t> next{0};
+        static atomic<uint64_t> next{0};
         for (;;) {
             const auto name = ".p2p-stage-" + std::to_string(GetCurrentProcessId()) +
                               "-" + std::to_string(next++);
@@ -122,7 +114,7 @@ struct Sha256 {
 };
 
 ifstream open_input(const fs::path& path) {
-    ifstream input(path, std::ios::binary);
+    ifstream input(path, ios::binary);
     if (!input) {
         throw runtime_error("Could not open input file");
     }
@@ -130,15 +122,15 @@ ifstream open_input(const fs::path& path) {
 }
 
 ofstream open_output(const fs::path& path) {
-    ofstream output(path, std::ios::binary);
-    output.exceptions(std::ios::badbit | std::ios::failbit);
+    ofstream output(path, ios::binary);
+    output.exceptions(ios::badbit | ios::failbit);
     return output;
 }
 
-using Block = std::array<uint8_t, block_size>;
+using Block = array<uint8_t, block_size>;
 
 size_t read_block(std::istream& input, Block& block, size_t limit) {
-    input.read(reinterpret_cast<char*>(block.data()), static_cast<std::streamsize>(limit));
+    input.read(reinterpret_cast<char*>(block.data()), static_cast<streamsize>(limit));
     if (input.bad() || (input.fail() && !input.eof())) {
         throw runtime_error("Could not read input file");
     }
@@ -158,7 +150,7 @@ Bytes read_bytes(std::istream& input, size_t limit) {
 void write_bytes(std::ostream& output, const uint8_t* data, size_t length) {
     while (length != 0) {
         const auto size = std::min(length, block_size);
-        output.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(size));
+        output.write(reinterpret_cast<const char*>(data), static_cast<streamsize>(size));
         data += size;
         length -= size;
     }
@@ -220,7 +212,7 @@ fs::path store_chunk(const fs::path& storage_dir, const Digest& file_id, uint32_
 
 Bytes load_chunk(const fs::path& storage_dir, const Digest& file_id, uint32_t chunk_index) {
     auto input = open_input(get_chunk_path(storage_dir, file_id, chunk_index));
-    return read_bytes(input, std::numeric_limits<size_t>::max());
+    return read_bytes(input, numeric_limits<size_t>::max());
 }
 
 bool has_chunk(const fs::path& storage_dir, const Digest& file_id, uint32_t chunk_index) {
@@ -245,7 +237,7 @@ vector<uint32_t> split_and_store_file(const fs::path& source_path, const fs::pat
         if (data.empty()) {
             return indices;
         }
-        if (indices.size() > std::numeric_limits<uint32_t>::max()) {
+        if (indices.size() > numeric_limits<uint32_t>::max()) {
             throw std::overflow_error("Chunk index exceeds uint32");
         }
         const auto index = static_cast<uint32_t>(indices.size());
@@ -256,7 +248,7 @@ vector<uint32_t> split_and_store_file(const fs::path& source_path, const fs::pat
 
 fs::path assemble_file(const fs::path& storage_dir, const Digest& file_id, uint64_t chunk_count,
                        const fs::path& destination_path) {
-    if (chunk_count > uint64_t{1} + std::numeric_limits<uint32_t>::max()) {
+    if (chunk_count > uint64_t{1} + numeric_limits<uint32_t>::max()) {
         throw invalid_argument("Chunk count exceeds the addressable index range");
     }
     const StagedFile staged(destination_path);
