@@ -103,6 +103,17 @@ try {
         $added = @($nodes[0].Lines | Where-Object { $_ -like 'Added peer *' })
         $added.Count -ge 3
     } 12 'Peers failed to join'
+    Wait-Condition $nodes {
+        $nodes[2].Lines -match '^P2P_TEST_ASSIGNED_ID:\d+$'
+    } 10 'Private message recipient did not join'
+    $privateRecipient = ($nodes[2].Lines | Where-Object {
+        $_ -match '^P2P_TEST_ASSIGNED_ID:\d+$'
+    } | Select-Object -First 1).Split(':')[-1]
+    Send-Node $nodes[0] '/peers'
+    Wait-Condition $nodes {
+        $nodes[0].Lines -match "^Peer $privateRecipient \(UDP port "
+    } 5 'Peer list did not show the private message recipient'
+    Send-Node $nodes[0] "/msg $privateRecipient fault-direct-message"
     Send-Node $nodes[0] 'fault-chat-first'
     Send-Node $nodes[0] 'fault-chat-second'
     Wait-Condition $nodes {
@@ -116,6 +127,15 @@ try {
             throw 'Ordered chat contained a duplicate or gap'
         }
     }
+    Wait-Condition $nodes {
+        $nodes[2].Lines.Contains('P2P_TEST_CHAT_DUPLICATE_ACK')
+    } 8 'Private CHAT retry did not get a duplicate ACK'
+    $direct = @($nodes[2].Lines -match 'Chat from peer .*\): \[private\] fault-direct-message$')
+    if ($direct.Count -ne 1 -or ($nodes[1].Lines -match '\[private\] fault-direct-message$') -or
+        ($nodes[3].Lines -match '\[private\] fault-direct-message$')) {
+        throw 'Private chat must be displayed exactly once and only by its recipient'
+    }
+    Write-Host 'PASS: only the chosen peer received the private message, even after a dropped ACK.'
     foreach ($kind in @('JOIN', 'JOIN_ACK', 'HEARTBEAT')) {
         Wait-Condition $nodes { Test-Trace $nodes "^P2P_TEST_RETRANSMIT:$kind$" } 8 "Missing recovery after dropped $kind"
     }
