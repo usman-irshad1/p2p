@@ -24,6 +24,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <set>
 #include <stdexcept>
@@ -57,7 +58,8 @@ constexpr size_t chat_window_size = 8;
 using timing::Seconds;
 atomic<bool> stopping{false};
 
-struct Winsock {
+class Winsock {
+public:
     Winsock() {
         WSADATA data{};
         const auto error = WSAStartup(MAKEWORD(2, 2), &data);
@@ -70,8 +72,8 @@ struct Winsock {
     Winsock& operator=(const Winsock&) = delete;
 };
 
-struct UdpSocket {
-    SOCKET handle = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+class UdpSocket {
+public:
     UdpSocket() {
         if (handle == INVALID_SOCKET) {
             throw system_error(WSAGetLastError(), std::system_category(), "socket");
@@ -80,6 +82,11 @@ struct UdpSocket {
     ~UdpSocket() { closesocket(handle); }
     UdpSocket(const UdpSocket&) = delete;
     UdpSocket& operator=(const UdpSocket&) = delete;
+
+    SOCKET get() const { return handle; }
+
+private:
+    SOCKET handle = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
 };
 
 struct PendingChat {
@@ -89,14 +96,50 @@ struct PendingChat {
     bool retransmitted = false;
 };
 
-struct OutgoingChat {
+struct Membership;
+
+class OutgoingChat {
+public:
+    void enqueue(string text) { queued.push_back(std::move(text)); }
+    bool awaiting_ack(uint16_t sequence) const { return pending.count(sequence) != 0; }
+    bool has_undelivered_messages() const { return !queued.empty() || !pending.empty(); }
+    optional<Clock::duration> acknowledge(uint16_t sequence, Clock::time_point now);
+    void send_due(Membership& state, PeerId recipient, const sockaddr_in& address,
+                  Clock::time_point now);
+
+private:
     deque<string> queued;
     map<uint16_t, PendingChat> pending;
     uint32_t session = 0;
     uint32_t next_sequence = 1;
 };
 
-struct IncomingChat {
+class IncomingChat {
+public:
+    enum class Result { ignore, duplicate, accepted };
+
+    Result accept(uint32_t session_id, uint16_t sequence) {
+        if (session_id != session) {
+            if (sequence != 1 || retired_sessions.count(session_id)) {
+                return Result::ignore;
+            }
+            if (session != 0) {
+                retired_sessions.insert(session);
+            }
+            session = session_id;
+            next_sequence = 1;
+        }
+        if (sequence > next_sequence) {
+            return Result::ignore;
+        }
+        if (sequence < next_sequence) {
+            return Result::duplicate;
+        }
+        ++next_sequence;
+        return Result::accepted;
+    }
+
+private:
     uint32_t session = 0;
     uint32_t next_sequence = 1;
     set<uint32_t> retired_sessions;
@@ -116,13 +159,27 @@ struct Membership {
     map<PeerId, Peer> peers;
     // Keep receive history across a timeout. The remote sender may keep its session.
     map<PeerId, IncomingChat> incoming_chat;
-    files::FileSharingState file_state;
+    files::FileSharing file_sharing;
     std::mt19937 rng{std::random_device{}()};
 };
 
-struct TerminalInput {
-    mutex mutex;
-    deque<string> lines;
+class TerminalInput {
+public:
+    void push(string line) {
+        lock_guard<mutex> lock(mutex_);
+        lines_.push_back(std::move(line));
+    }
+
+    deque<string> take_lines() {
+        lock_guard<mutex> lock(mutex_);
+        deque<string> lines;
+        lines.swap(lines_);
+        return lines;
+    }
+
+private:
+    mutex mutex_;
+    deque<string> lines_;
 };
 
 struct Options {
@@ -208,10 +265,10 @@ sockaddr_in advertise_address(const Options& options, const sockaddr_in& bootstr
         }
     } else if (bootstrap.sin_family == AF_INET) {
         const UdpSocket probe;
-        if (connect(probe.handle, reinterpret_cast<const sockaddr*>(&bootstrap), sizeof(bootstrap)) == 0) {
+        if (connect(probe.get(), reinterpret_cast<const sockaddr*>(&bootstrap), sizeof(bootstrap)) == 0) {
             sockaddr_in route{};
             int length = sizeof(route);
-            if (getsockname(probe.handle, reinterpret_cast<sockaddr*>(&route), &length) == 0) {
+            if (getsockname(probe.get(), reinterpret_cast<sockaddr*>(&route), &length) == 0) {
                 address.sin_addr = route.sin_addr;
             }
         }
@@ -300,13 +357,8 @@ bool add_peer(Membership& state, PeerId id, const sockaddr_in& address, Clock::t
         return false;
     }
     cout << "Added peer " << id << " on UDP port " << ntohs(address.sin_port) << '\n';
-    files::peer_added(state.file_state, id, file_sender(state));
+    state.file_sharing.peer_added(id, file_sender(state));
     return true;
-}
-
-void enqueue_line(TerminalInput& input, string text) {
-    lock_guard<mutex> lock(input.mutex);
-    input.lines.push_back(std::move(text));
 }
 
 void read_terminal(shared_ptr<TerminalInput> input) {
@@ -323,12 +375,12 @@ void read_terminal(shared_ptr<TerminalInput> input) {
             string text(static_cast<size_t>(length), '\0');
             WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, line.data(),
                 static_cast<int>(line.size()), text.data(), length, nullptr, nullptr);
-            enqueue_line(*input, std::move(text));
+            input->push(std::move(text));
         }
     } else {
         string line;
         while (std::getline(std::cin, line)) {
-            enqueue_line(*input, std::move(line));
+            input->push(std::move(line));
         }
     }
 }
@@ -362,7 +414,7 @@ void queue_private_message(Membership& state, string_view command) {
     // The label is ordinary chat text so Python peers can display it, too.
     auto text = "[private] " + string(command.substr(text_start));
     wire::encode_payload(PacketType::chat, wire::Chat{1, 1, text});
-    peer->second.chat.queued.push_back(std::move(text));
+    peer->second.chat.enqueue(std::move(text));
 }
 
 void print_active_peers(const Membership& state) {
@@ -376,12 +428,7 @@ void print_active_peers(const Membership& state) {
 }
 
 void process_terminal_lines(Membership& state, TerminalInput& input) {
-    deque<string> lines;
-    {
-        lock_guard<mutex> lock(input.mutex);
-        lines.swap(input.lines);
-    }
-    for (const auto& text : lines) {
+    for (const auto& text : input.take_lines()) {
         if (text == "/quit") {
             stopping.store(true);
             return;
@@ -398,7 +445,7 @@ void process_terminal_lines(Membership& state, TerminalInput& input) {
                 queue_private_message(state, text);
                 continue;
             }
-            if (files::handle_file_command(state.file_state, text, file_sender(state))) {
+            if (state.file_sharing.command(text, file_sender(state))) {
                 continue;
             }
             wire::encode_payload(PacketType::chat, wire::Chat{1, 1, text});
@@ -411,20 +458,22 @@ void process_terminal_lines(Membership& state, TerminalInput& input) {
             continue;
         }
         for (auto& [peer_id, peer] : state.peers) {
-            peer.chat.queued.push_back(text);
+            peer.chat.enqueue(text);
         }
     }
 }
 
-void handle_chat_ack(OutgoingChat& chat, timing::Rtt& rtt, uint16_t sequence, Clock::time_point now) {
-    const auto pending = chat.pending.find(sequence);
-    if (pending == chat.pending.end()) {
-        return;
+optional<Clock::duration> OutgoingChat::acknowledge(uint16_t sequence, Clock::time_point now) {
+    const auto message = pending.find(sequence);
+    if (message == pending.end()) {
+        return nullopt;
     }
-    if (!pending->second.retransmitted) {
-        timing::observe(rtt, Seconds(now - pending->second.sent_at));
+    optional<Clock::duration> sample;
+    if (!message->second.retransmitted) {
+        sample = now - message->second.sent_at;
     }
-    chat.pending.erase(pending);
+    pending.erase(message);
+    return sample;
 }
 
 void handle_chat(Membership& state, const wire::Header& header, const wire::Chat& chat,
@@ -433,21 +482,11 @@ void handle_chat(Membership& state, const wire::Header& header, const wire::Chat
     if (chat.chat_sequence != header.seq_no) {
         return;
     }
-    auto& incoming = state.incoming_chat[header.source_id];
-    if (chat.session_id != incoming.session) {
-        if (header.seq_no != 1 || incoming.retired_sessions.count(chat.session_id) != 0) {
-            return;
-        }
-        if (incoming.session != 0) {
-            incoming.retired_sessions.insert(incoming.session);
-        }
-        incoming.session = chat.session_id;
-        incoming.next_sequence = 1;
-    }
-    if (header.seq_no > incoming.next_sequence) {
+    const auto result = state.incoming_chat[header.source_id].accept(chat.session_id, header.seq_no);
+    if (result == IncomingChat::Result::ignore) {
         return;
     }
-    const bool accepted = header.seq_no == incoming.next_sequence;
+    const bool accepted = result == IncomingChat::Result::accepted;
     if (!accepted || !diag::drop_once("CHAT_ACK_SEND")) {
         send_bytes(state.socket, address,
                    wire::make_ack_datagram(state.id, header.source_id, header.seq_no));
@@ -456,54 +495,55 @@ void handle_chat(Membership& state, const wire::Header& header, const wire::Chat
         diag::trace("P2P_TEST_CHAT_DUPLICATE_ACK");
     }
     if (accepted) {
-        ++incoming.next_sequence;
         cout << "Chat from peer " << header.source_id << " (sequence "
                   << chat.chat_sequence << "): " << chat.text << '\n';
     }
 }
 
+void OutgoingChat::send_due(Membership& state, PeerId recipient, const sockaddr_in& address,
+                           Clock::time_point now) {
+    for (auto& [sequence, message] : pending) {
+        if (now - message.sent_at >= message.timeout) {
+            message.sent_at = now;
+            message.retransmitted = true;
+            message.timeout = std::min(timing::max_rto, message.timeout * 2);
+            diag::trace("P2P_TEST_RETRANSMIT:CHAT:", recipient, ":", sequence);
+            send_bytes(state.socket, address, message.datagram);
+        }
+    }
+    while (!queued.empty() && pending.size() < chat_window_size) {
+        if (next_sequence > max_packet_sequence && !pending.empty()) {
+            break;
+        }
+        if (session == 0 || next_sequence > max_packet_sequence) {
+            const auto previous = session;
+            uniform_int_distribution<uint32_t> sessions(1, numeric_limits<uint32_t>::max());
+            do {
+                session = sessions(state.rng);
+            } while (session == previous);
+            next_sequence = 1;
+        }
+        const auto sequence = static_cast<uint16_t>(next_sequence);
+        wire::Header header{state.id, recipient, PacketType::chat};
+        header.seq_no = sequence;
+        auto datagram = wire::make_datagram(header, wire::Chat{session, sequence, queued.front()});
+        const auto message = pending.emplace(sequence, PendingChat{
+            std::move(datagram), now, state.file_sharing.peer_timeout(recipient)
+        }).first;
+        queued.pop_front();
+        ++next_sequence;
+        send_bytes(state.socket, address, message->second.datagram);
+    }
+}
+
 void service_outgoing_chat(Membership& state, Clock::time_point now) {
     for (auto& [id, peer] : state.peers) {
-        auto& chat = peer.chat;
-        for (auto& entry : chat.pending) {
-            auto& pending = entry.second;
-            if (now - pending.sent_at >= pending.timeout) {
-                pending.sent_at = now;
-                pending.retransmitted = true;
-                pending.timeout = std::min(timing::max_rto, pending.timeout * 2);
-                diag::trace("P2P_TEST_RETRANSMIT:CHAT:", id, ":", entry.first);
-                send_bytes(state.socket, peer.address, pending.datagram);
-            }
-        }
-        while (!chat.queued.empty() && chat.pending.size() < chat_window_size) {
-            if (chat.next_sequence > max_packet_sequence && !chat.pending.empty()) {
-                break;
-            }
-            if (chat.session == 0 || chat.next_sequence > max_packet_sequence) {
-                const auto previous = chat.session;
-                uniform_int_distribution<uint32_t> sessions(
-                    1, numeric_limits<uint32_t>::max());
-                do {
-                    chat.session = sessions(state.rng);
-                } while (chat.session == previous);
-                chat.next_sequence = 1;
-            }
-            const auto sequence = static_cast<uint16_t>(chat.next_sequence);
-            wire::Header header{state.id, id, PacketType::chat};
-            header.seq_no = sequence;
-            auto datagram = wire::make_datagram(header, wire::Chat{chat.session, sequence, chat.queued.front()});
-            const auto pending = chat.pending.emplace(sequence, PendingChat{
-                std::move(datagram), now, state.file_state.peer_rtts[id].timeout
-            }).first;
-            chat.queued.pop_front();
-            ++chat.next_sequence;
-            send_bytes(state.socket, peer.address, pending->second.datagram);
-        }
+        peer.chat.send_due(state, id, peer.address, now);
     }
 }
 
 void report_undelivered_chat(PeerId id, const OutgoingChat& chat) {
-    if (!chat.queued.empty() || !chat.pending.empty()) {
+    if (chat.has_undelivered_messages()) {
         cout << "Chat delivery to peer " << id << " failed; peer was removed\n";
     }
 }
@@ -596,7 +636,7 @@ void handle_packet(Membership& state, const wire::Datagram& packet, const sockad
         if (header.type == PacketType::join_ack && header.source_id <= max_peer_id &&
             header.source_id != header.destination_id && same_address(address, bootstrap)) {
             state.id = header.destination_id;
-            state.file_state.self = state.id;
+            state.file_sharing.set_local_id(state.id);
             diag::trace("P2P_TEST_ASSIGNED_ID:", state.id);
             cout << "Joined as peer " << state.id << '\n';
             merge_snapshot(state, std::get<wire::PeerList>(packet.payload), header.source_id, address, now);
@@ -627,7 +667,9 @@ void handle_packet(Membership& state, const wire::Datagram& packet, const sockad
         break;
     case PacketType::ack:
         if (!diag::drop_once("ACK")) {
-            handle_chat_ack(peer->second.chat, state.file_state.peer_rtts[sender], header.ack_no, now);
+            if (const auto sample = peer->second.chat.acknowledge(header.ack_no, now)) {
+                state.file_sharing.record_round_trip(sender, *sample);
+            }
         }
         break;
     case PacketType::peer_list_req:
@@ -646,11 +688,11 @@ void handle_packet(Membership& state, const wire::Datagram& packet, const sockad
     case PacketType::leave:
         report_undelivered_chat(sender, peer->second.chat);
         state.peers.erase(peer);
-        files::peer_removed(state.file_state, sender);
+        state.file_sharing.peer_removed(sender);
         cout << "Peer " << sender << " left\n";
         break;
     default:
-        files::handle_file_packet(state.file_state, packet, file_sender(state));
+        state.file_sharing.receive(packet, file_sender(state));
         break;
     }
 }
@@ -659,7 +701,7 @@ void poll_peer_socket(Membership& state, const sockaddr_in& bootstrap) {
     fd_set readers;
     FD_ZERO(&readers);
     FD_SET(state.socket, &readers);
-    timeval timeout{0, state.file_state.upload ? 5000L : 50000L};
+    timeval timeout{0, state.file_sharing.upload_active() ? 5000L : 50000L};
     const auto ready = select(0, &readers, nullptr, nullptr, &timeout);
     if (ready == SOCKET_ERROR) {
         throw system_error(WSAGetLastError(), std::system_category(), "select");
@@ -695,7 +737,7 @@ void heartbeat_cycle(Membership& state, Clock::time_point now) {
         if (now - peer->second.last_seen > peer_timeout) {
             report_undelivered_chat(peer->first, peer->second.chat);
             cout << "Peer " << peer->first << " timed out and was removed\n";
-            files::peer_removed(state.file_state, peer->first);
+            state.file_sharing.peer_removed(peer->first);
             peer = state.peers.erase(peer);
         } else {
             ++peer;
@@ -733,10 +775,10 @@ void run_selftest() {
     const UdpSocket outbound;
     const UdpSocket first;
     const UdpSocket second;
-    const auto first_address = bind_test_receiver(first.handle);
-    const auto second_address = bind_test_receiver(second.handle);
-    Membership state{outbound.handle, make_address(INADDR_LOOPBACK, 0), 65000, {}, {}, {}};
-    state.file_state.self = state.id;
+    const auto first_address = bind_test_receiver(first.get());
+    const auto second_address = bind_test_receiver(second.get());
+    Membership state{outbound.get(), make_address(INADDR_LOOPBACK, 0), 65000, {}, {}, files::FileSharing{}};
+    state.file_sharing.set_local_id(state.id);
     const auto now = Clock::now();
     require_test(add_peer(state, 65001, first_address, now), "first peer insertion");
     const auto snapshot = peer_snapshot(state, 0);
@@ -744,7 +786,7 @@ void run_selftest() {
     require_test(!add_peer(state, 65001, second_address, now), "duplicate peer ID rejection");
     require_test(snapshot.size() == 2 && snapshot.back().peer_id == 65001, "snapshot is independent");
     TerminalInput input;
-    enqueue_line(input, "rule-1-routing-test");
+    input.push("rule-1-routing-test");
     process_terminal_lines(state, input);
     service_outgoing_chat(state, now);
     const auto verify_receiver = [&state](SOCKET socket, PeerId recipient) {
@@ -758,15 +800,16 @@ void run_selftest() {
                      std::get<wire::Chat>(packet.payload).text == "rule-1-routing-test",
                      "version 2 CHAT is routed correctly");
     };
-    verify_receiver(first.handle, 65001);
-    verify_receiver(second.handle, 65002);
+    verify_receiver(first.get(), 65001);
+    verify_receiver(second.get(), 65002);
     wire::Header ack{65001, state.id, PacketType::ack};
     ack.ack_no = 1;
     handle_packet(state, {ack, {}}, second_address, {}, now + 100ms);
-    require_test(state.peers.at(65001).chat.pending.count(1) == 1, "wrong-address ACK is ignored");
+    require_test(state.peers.at(65001).chat.awaiting_ack(1), "wrong-address ACK is ignored");
     handle_packet(state, {ack, {}}, first_address, {}, now + 100ms);
-    require_test(state.peers.at(65001).chat.pending.empty() &&
-                 state.file_state.peer_rtts.at(65001).smoothed == Seconds(0.1), "exact ACK samples RTT");
+    const auto timeout = state.file_sharing.peer_timeout(65001);
+    require_test(!state.peers.at(65001).chat.has_undelivered_messages() && timeout > 299ms && timeout < 301ms,
+                 "exact ACK samples RTT");
     handle_packet(state, {{65001, state.id, PacketType::leave}, {}}, second_address, {}, now);
     require_test(state.peers.count(65001) == 1, "wrong-address LEAVE is ignored");
     handle_packet(state, {{65001, state.id, PacketType::leave}, {}}, first_address, {}, now);
@@ -780,19 +823,18 @@ void run(const Options& options) {
     const auto bootstrap = options.bootstrap.empty() ? sockaddr_in{} : resolve_bootstrap(options.bootstrap);
     const UdpSocket udp;
     const auto local = make_address(INADDR_ANY, options.port);
-    if (::bind(udp.handle, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) == SOCKET_ERROR) {
+    if (::bind(udp.get(), reinterpret_cast<const sockaddr*>(&local), sizeof(local)) == SOCKET_ERROR) {
         throw system_error(WSAGetLastError(), std::system_category(), "bind");
     }
     const int receive_buffer = 4 * 1024 * 1024;
-    setsockopt(udp.handle, SOL_SOCKET, SO_RCVBUF,
+    setsockopt(udp.get(), SOL_SOCKET, SO_RCVBUF,
                reinterpret_cast<const char*>(&receive_buffer), sizeof(receive_buffer));
-    Membership state{udp.handle, advertise_address(options, bootstrap), 0, {}, {}, {}};
     const auto* storage_root = _wgetenv(L"P2P_STORE_DIR");
-    state.file_state.storage = fs::path(storage_root ? storage_root : L"peer_chunks") /
-                               std::to_string(options.port);
+    const auto storage = fs::path(storage_root ? storage_root : L"peer_chunks") / std::to_string(options.port);
+    Membership state{udp.get(), advertise_address(options, bootstrap), 0, {}, {}, files::FileSharing{storage}};
     if (options.bootstrap.empty()) {
         state.id = assign_id(state);
-        state.file_state.self = state.id;
+        state.file_sharing.set_local_id(state.id);
         diag::trace("P2P_TEST_ASSIGNED_ID:", state.id);
         cout << "Started as the first peer with ID " << state.id << '\n';
     }
@@ -823,7 +865,7 @@ void run(const Options& options) {
         }
         service_outgoing_chat(state, now);
         try {
-            files::service_file_transfers(state.file_state, file_sender(state), now);
+            state.file_sharing.tick(file_sender(state), now);
         } catch (const fs::filesystem_error& error) {
             cerr << "File operation failed: " << error.what() << '\n';
         }

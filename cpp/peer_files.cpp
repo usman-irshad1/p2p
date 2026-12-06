@@ -126,7 +126,31 @@ void apply_buffered_announcements(FileSharingState& state, const wire::Digest& i
 
 } // namespace
 
-void peer_added(FileSharingState& state, PeerId id, const Send& send) {
+FileSharing::FileSharing(fs::path storage) : state_(make_unique<FileSharingState>()) {
+    state_->storage = std::move(storage);
+}
+
+FileSharing::~FileSharing() = default;
+
+void FileSharing::set_local_id(PeerId id) {
+    state_->self = id;
+}
+
+bool FileSharing::upload_active() const {
+    return state_->upload.has_value();
+}
+
+peer_timing::Seconds FileSharing::peer_timeout(PeerId id) const {
+    const auto found = state_->peer_rtts.find(id);
+    return found == state_->peer_rtts.end() ? peer_timing::initial_rto : found->second.timeout;
+}
+
+void FileSharing::record_round_trip(PeerId id, Clock::duration elapsed) {
+    peer_timing::observe(state_->peer_rtts[id], peer_timing::Seconds(elapsed));
+}
+
+void FileSharing::peer_added(PeerId id, const Send& send) {
+    auto& state = *state_;
     state.peers.insert(id);
     state.rebalance_needed = true;
     for (const auto& [file_id, file] : state.catalog.files) {
@@ -134,7 +158,8 @@ void peer_added(FileSharingState& state, PeerId id, const Send& send) {
     }
 }
 
-void peer_removed(FileSharingState& state, PeerId id) {
+void FileSharing::peer_removed(PeerId id) {
+    auto& state = *state_;
     state.peers.erase(id);
     state.peer_rtts.erase(id);
     catalog::remove_peer(state.catalog, id);
@@ -172,7 +197,8 @@ void peer_removed(FileSharingState& state, PeerId id) {
     }
 }
 
-void handle_file_packet(FileSharingState& state, const wire::Datagram& packet, const Send& send) {
+void FileSharing::receive(const wire::Datagram& packet, const Send& send) {
+    auto& state = *state_;
     const auto sender = packet.header.source_id;
     const auto now = Clock::now();
     switch (packet.header.type) {
@@ -231,7 +257,8 @@ void handle_file_packet(FileSharingState& state, const wire::Datagram& packet, c
     }
 }
 
-void service_file_transfers(FileSharingState& state, const Send& send, Clock::time_point now) {
+void FileSharing::tick(const Send& send, Clock::time_point now) {
+    auto& state = *state_;
     for (auto it = state.pending_announcements.begin(); it != state.pending_announcements.end();) {
         auto& notice = it->second;
         if (now < notice.deadline) {
@@ -264,7 +291,8 @@ void service_file_transfers(FileSharingState& state, const Send& send, Clock::ti
     transfer::advance(state, send, now);
 }
 
-bool handle_file_command(FileSharingState& state, const string& line, const Send& send) {
+bool FileSharing::command(const string& line, const Send& send) {
+    auto& state = *state_;
     constexpr string_view prefer_owner = "/test-prefer-owner ";
     constexpr string_view index_file_command = "/index ";
     constexpr string_view download = "/download";
