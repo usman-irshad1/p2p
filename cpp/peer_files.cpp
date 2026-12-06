@@ -1,0 +1,949 @@
+#include "peer_files.hpp"
+#include "chunk_store.hpp"
+
+#include <algorithm>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+
+namespace p2p::peer_files {
+namespace {
+
+namespace wire = p2p::protocol;
+namespace catalog = p2p::file_catalog;
+namespace store = p2p::chunk_store;
+namespace fs = std::filesystem;
+using wire::PacketType;
+using namespace std::chrono_literals;
+
+constexpr std::uint32_t chunk_size = 256 * 1024;
+constexpr unsigned notice_retries = 5;
+constexpr std::uint32_t fragment_size = wire::max_datagram_size - wire::header_size - 44;
+constexpr unsigned window_size = 32;
+constexpr unsigned max_fetches = 4;
+constexpr unsigned max_fetches_per_source = 2;
+
+std::chrono::milliseconds peer_rto(const State& state, std::uint16_t peer) {
+    const auto found = state.peer_rtos.find(peer);
+    return found == state.peer_rtos.end() ? 1000ms : found->second;
+}
+
+std::string hex(const wire::Digest& id) {
+    constexpr char digits[] = "0123456789abcdef";
+    std::string result;
+    result.reserve(64);
+    for (const auto byte : id) {
+        result.push_back(digits[byte >> 4]);
+        result.push_back(digits[byte & 15]);
+    }
+    return result;
+}
+
+ChunkKey key(const wire::ChunkRef& chunk) {
+    return {chunk.file_id, chunk.chunk_index};
+}
+
+wire::ChunkRef reference(const ChunkKey& chunk) {
+    return {chunk.first, chunk.second};
+}
+
+using Placement = std::vector<std::set<std::uint16_t>>;
+
+Placement plan_owners(const wire::Digest& id, std::uint64_t count,
+                      const std::set<std::uint16_t>& participants) {
+    if (participants.size() < 3 || count < 2) {
+        return {};
+    }
+    using Ranking = std::vector<std::pair<wire::Digest, std::uint16_t>>;
+    std::vector<Ranking> rankings;
+    Placement placement;
+    std::map<std::uint16_t, std::uint64_t> held;
+    for (std::uint64_t index = 0; index < count; ++index) {
+        wire::Bytes bytes(id.begin(), id.end());
+        for (unsigned shift : {24u, 16u, 8u, 0u}) {
+            bytes.push_back(static_cast<std::uint8_t>(index >> shift));
+        }
+        bytes.resize(38);
+        Ranking ranks;
+        for (const auto peer : participants) {
+            bytes[36] = static_cast<std::uint8_t>(peer >> 8);
+            bytes[37] = static_cast<std::uint8_t>(peer);
+            ranks.emplace_back(store::hash_bytes(bytes), peer);
+        }
+        std::sort(ranks.begin(), ranks.end(), [](const auto& a, const auto& b) {
+            return a.first == b.first ? a.second < b.second : a.first > b.first;
+        });
+        placement.push_back({ranks[0].second, ranks[1].second});
+        ++held[ranks[0].second];
+        ++held[ranks[1].second];
+        rankings.push_back(std::move(ranks));
+    }
+    for (const auto owner : participants) {
+        if (held[owner] != count) {
+            continue;
+        }
+        std::vector<std::pair<wire::Digest, std::size_t>> ranked_chunks;
+        for (std::size_t i = 0; i < rankings.size(); ++i) {
+            const auto& ranks = rankings[i];
+            const auto rank = std::find_if(ranks.begin(), ranks.end(),
+                [owner](const auto& entry) { return entry.second == owner; });
+            ranked_chunks.emplace_back(rank->first, i);
+        }
+        std::sort(ranked_chunks.begin(), ranked_chunks.end());
+        bool moved = false;
+        for (const auto& entry : ranked_chunks) {
+            const auto index = entry.second;
+            auto& owners = placement[index];
+            for (const auto& rank : rankings[index]) {
+                const auto replacement = rank.second;
+                if (!owners.count(replacement) && held[replacement] + 1 < count) {
+                    owners.erase(owner);
+                    owners.insert(replacement);
+                    --held[owner];
+                    ++held[replacement];
+                    moved = true;
+                    break;
+                }
+            }
+            if (moved) {
+                break;
+            }
+        }
+        if (!moved) {
+            return {};
+        }
+    }
+    return placement;
+}
+
+void request_replica(State& state, const ChunkKey& chunk, std::uint16_t target,
+                     const Send& send, Clock::time_point now) {
+    if (state.replicas.try_emplace(std::make_pair(chunk, target),
+                                  ReplicaRequest{target, now + 2s}).second) {
+        send(target, PacketType::replicate_req, reference(chunk));
+    }
+}
+
+void send_notice(State& state, std::uint16_t peer, PacketType type, PacketType ack,
+                 const ChunkKey& chunk, wire::Payload payload, const Send& send) {
+    const auto inserted = state.notices.try_emplace(NoticeKey{peer, ack, chunk},
+        Notice{type, std::move(payload), Clock::now() + 1s});
+    if (inserted.second) {
+        send(peer, type, inserted.first->second.payload);
+    }
+}
+
+void announce_file(State& state, std::uint16_t peer, const catalog::FileMetadata& file,
+                   const Send& send) {
+    const auto& id = file.record.file_id;
+    send_notice(state, peer, PacketType::file_list, PacketType::file_list_ack,
+                {id, 0}, wire::FileList{file.record}, send);
+    for (const auto& [index, hash] : file.chunk_hashes) {
+        send_notice(state, peer, PacketType::chunk_hash, PacketType::chunk_hash_ack,
+                    {id, index}, wire::ChunkHash{{id, index}, hash}, send);
+    }
+    for (const auto& [index, owners] : file.chunk_owners) {
+        if (owners.count(state.self)) {
+            send_notice(state, peer, PacketType::chunk_have, PacketType::chunk_have_ack,
+                        {id, index}, wire::ChunkRef{id, index}, send);
+        }
+    }
+}
+
+void learn_owner(State& state, const ChunkKey& chunk, std::uint16_t sender) {
+    state.replicas.erase({chunk, sender});
+    if (catalog::add_chunk_owner(state.catalog, chunk.first, chunk.second, sender)) {
+        state.rebalance_needed = true;
+        std::cout << "Learned chunk " << chunk.second << " of " << hex(chunk.first).substr(0, 8)
+                  << " from peer " << sender << '\n';
+    }
+    const auto planned = state.placement.find(chunk);
+    if (planned != state.placement.end() && !planned->second.count(state.self)) {
+        const auto owners = catalog::get_chunk_owners(state.catalog, chunk.first, chunk.second);
+        if (!std::binary_search(owners.begin(), owners.end(), state.self) && owners.size() >= 2 &&
+            (std::includes(owners.begin(), owners.end(), planned->second.begin(), planned->second.end()) ||
+             std::any_of(planned->second.begin(), planned->second.end(),
+                         [&state](auto owner) { return state.peers.count(owner) == 0; }))) {
+            store::delete_chunk(state.storage, chunk.first, chunk.second);
+        }
+    }
+}
+
+void apply_early(State& state, const wire::Digest& id) {
+    const auto count = state.catalog.files.at(id).chunk_count;
+    for (auto it = state.early_hashes.lower_bound({id, 0});
+         it != state.early_hashes.end() && it->first.first == id;) {
+        if (it->first.second < count) {
+            catalog::set_chunk_hash(state.catalog, id, it->first.second, it->second);
+        }
+        it = state.early_hashes.erase(it);
+    }
+    for (auto it = state.early_owners.lower_bound({id, 0});
+         it != state.early_owners.end() && it->first.first == id;) {
+        if (it->first.second < count) {
+            for (const auto owner : it->second) {
+                learn_owner(state, it->first, owner);
+            }
+        }
+        it = state.early_owners.erase(it);
+    }
+}
+
+fs::path command_path(std::string text) {
+    const auto first = text.find_first_not_of(" \t");
+    if (first == std::string::npos) {
+        throw std::invalid_argument("A file path is required");
+    }
+    text = text.substr(first, text.find_last_not_of(" \t") - first + 1);
+    if (text.size() >= 2 && text.front() == '"' && text.back() == '"') {
+        text = text.substr(1, text.size() - 2);
+    }
+    return fs::u8path(text);
+}
+
+void index_file(State& state, const fs::path& path, const Send& send) {
+    if (state.self == 0) {
+        throw std::invalid_argument("Wait for membership before indexing a file");
+    }
+    const auto id = store::get_file_id(path);
+    const wire::FileRecord record{id, fs::file_size(path), chunk_size, path.filename().u8string()};
+    wire::encode_payload(PacketType::file_list, wire::FileList{record});
+    catalog::add_file(state.catalog, record);
+    const auto indices = store::split_and_store_file(path, state.storage, id, chunk_size);
+    auto participants = state.peers;
+    participants.insert(state.self);
+    const auto placement = plan_owners(id, indices.size(), participants);
+    const auto now = Clock::now();
+    state.repair_after[id] = now + 25s;
+    for (const auto index : indices) {
+        catalog::set_chunk_hash(state.catalog, id, index,
+                                store::get_file_id(store::get_chunk_path(state.storage, id, index)));
+        if (placement.empty() || placement[index].count(state.self)) {
+            catalog::add_chunk_owner(state.catalog, id, index, state.self);
+        }
+        if (!placement.empty()) {
+            state.placement[{id, index}] = placement[index];
+        }
+    }
+    for (const auto peer : state.peers) {
+        announce_file(state, peer, state.catalog.files.at(id), send);
+    }
+    for (std::size_t index = 0; index < placement.size(); ++index) {
+        for (const auto peer : placement[index]) {
+            if (peer != state.self) {
+                request_replica(state, {id, static_cast<std::uint32_t>(index)}, peer, send, now);
+            }
+        }
+    }
+    std::cout << "Stored " << indices.size() << " chunks for " << record.filename
+              << " (file ID " << hex(id) << ").\n";
+}
+
+void send_nak(std::uint16_t peer, const ChunkKey& chunk, wire::ChunkNakReason reason,
+              const Send& send) {
+    send(peer, PacketType::chunk_nak, wire::ChunkNak{reference(chunk), reason});
+}
+
+void start_upload(State& state, std::uint16_t sender, const wire::ChunkRequest& request,
+                  const Send& send, Clock::time_point now) {
+    const auto chunk = key(request.chunk);
+    if (state.upload) {
+        if (state.upload->destination != sender || state.upload->chunk != chunk) {
+            send_nak(sender, chunk, wire::ChunkNakReason::busy, send);
+        }
+        return;
+    }
+    wire::Bytes data;
+    try {
+        data = store::load_chunk(state.storage, chunk.first, chunk.second);
+    } catch (const std::runtime_error&) {
+        send_nak(sender, chunk, wire::ChunkNakReason::not_stored, send);
+        return;
+    }
+    const auto end = std::uint64_t{request.start_offset} + request.length;
+    if (request.start_offset % fragment_size != 0 || request.length == 0 ||
+        end > data.size() || data.size() > std::numeric_limits<std::uint32_t>::max()) {
+        send_nak(sender, chunk, wire::ChunkNakReason::not_stored, send);
+        return;
+    }
+    state.upload.emplace(Upload{sender, chunk, std::move(data), request.start_offset, end, {}, now});
+}
+
+std::uint64_t upload_window_end(const Upload& upload) {
+    return std::min(upload.end, upload.begin + fragment_size * window_size);
+}
+
+void upload_tick(State& state, const Send& send, Clock::time_point now) {
+    if (!state.upload) {
+        return;
+    }
+    auto& upload = *state.upload;
+    auto start = upload.begin;
+    const auto end = upload_window_end(upload);
+    while (start < end && upload.acknowledged.count(static_cast<std::uint32_t>(start))) {
+        start += fragment_size;
+    }
+    if (start >= end) {
+        upload.begin = end;
+        upload.acknowledged.clear();
+        upload.rounds = 0;
+        upload.deadline = now;
+    }
+    if (upload.begin == upload.end) {
+        state.upload.reset();
+        return;
+    }
+    if (now < upload.deadline) {
+        return;
+    }
+    if (upload.rounds == 5) {
+        state.upload.reset();
+        return;
+    }
+    for (auto offset = upload.begin; offset < upload_window_end(upload); offset += fragment_size) {
+        const auto offset32 = static_cast<std::uint32_t>(offset);
+        if (!upload.acknowledged.count(offset32)) {
+            const auto stop = std::min<std::uint64_t>(upload.data.size(), offset + fragment_size);
+            send(upload.destination, PacketType::chunk_data,
+                wire::ChunkData{reference(upload.chunk), offset32, static_cast<std::uint32_t>(upload.data.size()),
+                                wire::Bytes(upload.data.begin() + offset, upload.data.begin() + stop)});
+        }
+    }
+    ++upload.rounds;
+    upload.deadline = now + std::max(500ms, peer_rto(state, upload.destination));
+}
+
+void accept_chunk_ack(State& state, std::uint16_t sender, const wire::ChunkAck& ack) {
+    if (!state.upload || state.upload->destination != sender || state.upload->chunk != key(ack.chunk)) {
+        return;
+    }
+    auto& upload = *state.upload;
+    if (ack.cumulative_offset > upload.data.size() || upload.rounds == 0 ||
+        (ack.cumulative_offset != upload.data.size() && ack.cumulative_offset % fragment_size != 0)) {
+        return;
+    }
+    for (auto offset = upload.begin; offset < upload_window_end(upload); offset += fragment_size) {
+        if (offset < ack.cumulative_offset) {
+            upload.acknowledged.insert(static_cast<std::uint32_t>(offset));
+        } else {
+            const auto bit = (offset - ack.cumulative_offset) / fragment_size;
+            if (bit < window_size && (ack.bitmap & (std::uint32_t{1} << bit))) {
+                upload.acknowledged.insert(static_cast<std::uint32_t>(offset));
+            }
+        }
+    }
+}
+
+std::uint32_t expected_size(const catalog::FileMetadata& file, std::uint32_t index) {
+    const auto remaining = file.record.file_size - std::uint64_t{index} * file.record.chunk_size;
+    return static_cast<std::uint32_t>(std::min<std::uint64_t>(remaining, file.record.chunk_size));
+}
+
+void advertise_have(State& state, const ChunkKey& chunk, const Send& send) {
+    catalog::add_chunk_owner(state.catalog, chunk.first, chunk.second, state.self);
+    for (const auto peer : state.peers) {
+        send_notice(state, peer, PacketType::chunk_have, PacketType::chunk_have_ack,
+                    chunk, reference(chunk), send);
+    }
+}
+
+void accept_fragment(State& state, std::uint16_t sender, const wire::ChunkData& data,
+                     const Send& send, Clock::time_point now) {
+    const auto chunk = key(data.chunk);
+    const auto found = state.fetches.find(chunk);
+    if (found == state.fetches.end() || found->second.source != sender) {
+        const auto previous = state.received.find({chunk, sender});
+        if (previous != state.received.end() && data.total_chunk_size == previous->second.first) {
+            send(sender, PacketType::chunk_ack, wire::ChunkAck{data.chunk, data.total_chunk_size, 0});
+        }
+        return;
+    }
+    const auto& file = state.catalog.files.at(chunk.first);
+    const auto size = expected_size(file, chunk.second);
+    if (data.total_chunk_size != size || data.fragment_offset >= size ||
+        data.fragment_offset % fragment_size != 0 ||
+        data.fragment_data.size() != std::min(fragment_size, size - data.fragment_offset)) {
+        return;
+    }
+    auto& fetch = found->second;
+    const auto stored = fetch.fragments.emplace(data.fragment_offset, data.fragment_data);
+    if (!stored.second && stored.first->second != data.fragment_data) {
+        fetch.fragments.clear();
+        fetch.contiguous = 0;
+        fetch.source = 0;
+        return;
+    }
+    if (stored.second) {
+        fetch.deadline = now + 3 * peer_rto(state, sender);
+        fetch.resend = now + peer_rto(state, sender);
+    }
+    for (auto part = fetch.fragments.find(fetch.contiguous);
+         part != fetch.fragments.end(); part = fetch.fragments.find(fetch.contiguous)) {
+        fetch.contiguous += static_cast<std::uint32_t>(part->second.size());
+    }
+    std::uint32_t bitmap = 0;
+    for (unsigned bit = 0; bit < window_size; ++bit) {
+        const auto offset = std::uint64_t{fetch.contiguous} + bit * fragment_size;
+        if (offset < size && fetch.fragments.count(static_cast<std::uint32_t>(offset))) {
+            bitmap |= std::uint32_t{1} << bit;
+        }
+    }
+    if (fetch.contiguous != size) {
+        send(sender, PacketType::chunk_ack, wire::ChunkAck{data.chunk, fetch.contiguous, bitmap});
+        return;
+    }
+    wire::Bytes bytes;
+    bytes.reserve(size);
+    for (const auto& part : fetch.fragments) {
+        bytes.insert(bytes.end(), part.second.begin(), part.second.end());
+    }
+    if (store::hash_bytes(bytes) != file.chunk_hashes.at(chunk.second)) {
+        send_nak(sender, chunk, wire::ChunkNakReason::hash_mismatch, send);
+        fetch.fragments.clear();
+        fetch.contiguous = 0;
+        fetch.source = 0;
+        std::cout << "Chunk " << chunk.second << " hash mismatch from peer " << sender << '\n';
+        return;
+    }
+    const auto download = state.downloads.find(chunk.first);
+    const bool replica = state.replication_sources.count(chunk) != 0;
+    try {
+        if (download != state.downloads.end()) {
+            store::store_chunk(download->second.staging, chunk.first, chunk.second, bytes);
+            download->second.completed.insert(chunk.second);
+            download->second.deadline = now + 30s;
+        }
+        if (replica) {
+            store::store_chunk(state.storage, chunk.first, chunk.second, bytes);
+            advertise_have(state, chunk, send);
+            state.replication_sources.erase(chunk);
+        }
+    } catch (const std::exception& error) {
+        std::cerr << "Could not store received chunk: " << error.what() << '\n';
+        state.fetches.erase(found);
+        return;
+    }
+    state.received[{chunk, sender}] = {size, now + 10s};
+    state.fetches.erase(found);
+    send(sender, PacketType::chunk_ack, wire::ChunkAck{data.chunk, size, 0});
+}
+
+void request_fetch(const State& state, const ChunkKey& chunk, Fetch& fetch,
+                   std::uint32_t size, const Send& send, Clock::time_point now) {
+    send(fetch.source, PacketType::chunk_request,
+         wire::ChunkRequest{reference(chunk), fetch.contiguous, size - fetch.contiguous});
+    fetch.resend = now + peer_rto(state, fetch.source);
+}
+
+bool may_store_replica(const State& state, const ChunkKey& chunk, const catalog::FileMetadata& file) {
+    std::uint64_t held = 0;
+    for (const auto& [index, owners] : file.chunk_owners) {
+        if (index != chunk.second && owners.count(state.self)) {
+            ++held;
+        }
+    }
+    for (const auto& entry : state.replication_sources) {
+        if (entry.first.first == chunk.first && entry.first != chunk) {
+            ++held;
+        }
+    }
+    return held + 1 < file.chunk_count;
+}
+
+void fetch_tick(State& state, const Send& send, Clock::time_point now) {
+    std::map<std::uint16_t, unsigned> busy;
+    for (auto& [chunk, fetch] : state.fetches) {
+        if (fetch.source != 0 && now < fetch.deadline) {
+            ++busy[fetch.source];
+        } else {
+            fetch.source = 0;
+        }
+    }
+    for (auto it = state.fetches.begin(); it != state.fetches.end();) {
+        const auto& chunk = it->first;
+        auto& fetch = it->second;
+        const auto size = expected_size(state.catalog.files.at(chunk.first), chunk.second);
+        if (fetch.source == 0) {
+            auto owners = catalog::get_chunk_owners(state.catalog, chunk.first, chunk.second);
+            const auto replica = state.replication_sources.find(chunk);
+            if (replica != state.replication_sources.end()) {
+                owners.insert(owners.begin(), replica->second);
+            }
+            for (const auto owner : owners) {
+                if (state.peers.count(owner) && busy[owner] < max_fetches_per_source &&
+                    !fetch.tried.count(owner)) {
+                    fetch.source = owner;
+                    fetch.tried.insert(owner);
+                    fetch.deadline = now + 3 * peer_rto(state, owner);
+                    fetch.resend = now;
+                    ++busy[owner];
+                    ++fetch.attempts;
+                    break;
+                }
+            }
+            if (fetch.source == 0 && !fetch.tried.empty() && now >= fetch.resend) {
+                if (fetch.attempts >= 3 && replica != state.replication_sources.end()) {
+                    state.replication_sources.erase(replica);
+                    it = state.fetches.erase(it);
+                    continue;
+                }
+                fetch.tried.clear();
+                fetch.resend = now + 500ms;
+            }
+        }
+        if (fetch.source != 0 && now >= fetch.resend) {
+            request_fetch(state, chunk, fetch, size, send, now);
+        }
+        ++it;
+    }
+}
+
+void finish_download(State& state, const wire::Digest& id, const Download& download,
+                     const catalog::FileMetadata& file, bool timed_out) {
+    try {
+        if (timed_out) {
+            throw std::runtime_error("No source made progress before the download timed out");
+        }
+        store::assemble_file(download.staging, id, file.chunk_count, download.destination);
+        std::cout << "Downloaded and verified file: " << download.destination.u8string() << '\n';
+    } catch (const std::exception& error) {
+        std::cerr << "Download failed: " << error.what() << '\n';
+    }
+    for (const auto index : download.completed) {
+        std::error_code ignored;
+        fs::remove(store::get_chunk_path(download.staging, id, index), ignored);
+    }
+    std::error_code ignored;
+    fs::remove(download.staging / hex(id), ignored);
+    for (auto it = state.fetches.lower_bound({id, 0});
+         it != state.fetches.end() && it->first.first == id;) {
+        if (state.replication_sources.count(it->first)) {
+            ++it;
+        } else {
+            it = state.fetches.erase(it);
+        }
+    }
+}
+
+void schedule_downloads(State& state, Clock::time_point now) {
+    for (auto it = state.downloads.begin(); it != state.downloads.end();) {
+        const auto& id = it->first;
+        auto& download = it->second;
+        const auto& file = state.catalog.files.at(id);
+        if (download.completed.size() == file.chunk_count || now >= download.deadline) {
+            finish_download(state, id, download, file, download.completed.size() != file.chunk_count);
+            it = state.downloads.erase(it);
+            continue;
+        }
+        std::vector<std::pair<std::size_t, std::uint32_t>> candidates;
+        for (const auto& [index, hash] : file.chunk_hashes) {
+            if (state.fetches.size() >= max_fetches) {
+                break;
+            }
+            if (download.completed.count(index) || state.fetches.count({id, index})) {
+                continue;
+            }
+            if (store::has_chunk(state.storage, id, index)) {
+                const auto bytes = store::load_chunk(state.storage, id, index);
+                if (store::hash_bytes(bytes) == hash) {
+                    store::store_chunk(download.staging, id, index, bytes);
+                    download.completed.insert(index);
+                    download.deadline = now + 30s;
+                    continue;
+                }
+            }
+            const auto owners = catalog::get_chunk_owners(state.catalog, id, index);
+            const auto count = std::count_if(owners.begin(), owners.end(),
+                [&state](auto owner) { return state.peers.count(owner) != 0; });
+            if (count > 0) {
+                candidates.emplace_back(count, index);
+            }
+        }
+        std::sort(candidates.begin(), candidates.end());
+        for (const auto& entry : candidates) {
+            if (state.fetches.size() >= max_fetches) {
+                break;
+            }
+            state.fetches.try_emplace({id, entry.second});
+        }
+        ++it;
+    }
+}
+
+void schedule_replicas(State& state) {
+    for (auto it = state.replication_sources.begin(); it != state.replication_sources.end();) {
+        const auto& chunk = it->first;
+        const auto& [id, index] = chunk;
+        const auto file = state.catalog.files.find(id);
+        if (file == state.catalog.files.end()) {
+            ++it;
+            continue;
+        }
+        if (index >= file->second.chunk_count || !may_store_replica(state, chunk, file->second)) {
+            state.fetches.erase(chunk);
+            it = state.replication_sources.erase(it);
+            continue;
+        }
+        if (!file->second.chunk_hashes.count(index)) {
+            ++it;
+            continue;
+        }
+        const auto owners = catalog::get_chunk_owners(state.catalog, id, index);
+        if (std::binary_search(owners.begin(), owners.end(), state.self)) {
+            it = state.replication_sources.erase(it);
+            continue;
+        }
+        if (state.fetches.size() < max_fetches) {
+            state.fetches.try_emplace(chunk);
+        }
+        ++it;
+    }
+}
+
+std::map<std::uint16_t, std::uint64_t> owner_counts(const catalog::FileMetadata& file) {
+    std::map<std::uint16_t, std::uint64_t> counts;
+    for (const auto& entry : file.chunk_owners) {
+        for (const auto owner : entry.second) {
+            ++counts[owner];
+        }
+    }
+    return counts;
+}
+
+void repair_tick(State& state, const Send& send, Clock::time_point now) {
+    if (state.peers.size() < 2 || now < state.next_repair) {
+        return;
+    }
+    state.next_repair = now + 6s;
+    for (auto& [id, file] : state.catalog.files) {
+        const auto grace = state.repair_after.find(id);
+        if (grace != state.repair_after.end() && now < grace->second) {
+            continue;
+        }
+        auto held = owner_counts(file);
+        for (const auto& entry : state.replicas) {
+            if (entry.first.first.first == id) {
+                ++held[entry.second.target];
+            }
+        }
+        for (const auto& [index, hash] : file.chunk_hashes) {
+            const ChunkKey chunk{id, index};
+            const auto owners = catalog::get_chunk_owners(state.catalog, id, index);
+            if (owners.size() >= 2 || (!owners.empty() && owners.front() != state.self) ||
+                !store::has_chunk(state.storage, id, index)) {
+                continue;
+            }
+            const auto pending = state.replicas.lower_bound({chunk, 0});
+            if (pending != state.replicas.end() && pending->first.first == chunk) {
+                continue;
+            }
+            std::optional<std::pair<std::uint64_t, std::uint16_t>> target;
+            for (const auto peer : state.peers) {
+                const auto rank = std::make_pair(held[peer], peer);
+                if (held[peer] + 1 < file.chunk_count &&
+                    !std::binary_search(owners.begin(), owners.end(), peer) &&
+                    (!target || rank < *target)) {
+                    target = rank;
+                }
+            }
+            if (target) {
+                request_replica(state, chunk, target->second, send, now);
+                ++held[target->second];
+                std::cout << "Requested replacement replica for chunk " << index
+                          << " from peer " << target->second << '\n';
+            }
+        }
+    }
+}
+
+void rebalance(State& state) {
+    auto participants = state.peers;
+    participants.insert(state.self);
+    if (participants.size() < 3) {
+        return;
+    }
+    for (const auto& [id, file] : state.catalog.files) {
+        // The indexer already issued its initial placement requests.
+        const auto planned = state.placement.lower_bound({id, 0});
+        if (planned != state.placement.end() && planned->first.first == id) {
+            continue;
+        }
+        if (file.chunk_hashes.size() != file.chunk_count) {
+            continue;
+        }
+        const auto placement = plan_owners(id, file.chunk_count, participants);
+        for (const auto& [index, hash] : file.chunk_hashes) {
+            const ChunkKey chunk{id, index};
+            if (placement.empty() || !placement[index].count(state.self) ||
+                state.replication_sources.count(chunk) || !may_store_replica(state, chunk, file)) {
+                continue;
+            }
+            const auto owners = catalog::get_chunk_owners(state.catalog, id, index);
+            if (std::binary_search(owners.begin(), owners.end(), state.self) || owners.empty()) {
+                continue;
+            }
+            for (const auto owner : owners) {
+                if (state.peers.count(owner)) {
+                    state.replication_sources.emplace(chunk, owner);
+                    break;
+                }
+            }
+        }
+    }
+}
+
+void receive_replica_request(State& state, std::uint16_t sender, const ChunkKey& chunk,
+                             const Send& send) {
+    const auto file = state.catalog.files.find(chunk.first);
+    if (file != state.catalog.files.end() && chunk.second >= file->second.chunk_count) {
+        return;
+    }
+    if (store::has_chunk(state.storage, chunk.first, chunk.second) &&
+        file != state.catalog.files.end() && file->second.chunk_hashes.count(chunk.second) &&
+        store::get_file_id(store::get_chunk_path(state.storage, chunk.first, chunk.second)) ==
+            file->second.chunk_hashes.at(chunk.second)) {
+        const auto owners = catalog::get_chunk_owners(state.catalog, chunk.first, chunk.second);
+        if (std::binary_search(owners.begin(), owners.end(), state.self) ||
+            may_store_replica(state, chunk, file->second)) {
+            advertise_have(state, chunk, send);
+        }
+        return;
+    }
+    if (file == state.catalog.files.end() || may_store_replica(state, chunk, file->second)) {
+        state.replication_sources.try_emplace(chunk, sender);
+    }
+}
+
+wire::Digest parse_digest(std::string_view text) {
+    if (text.size() != 64) {
+        throw std::invalid_argument("File ID must contain 64 hexadecimal characters");
+    }
+    wire::Digest id{};
+    const auto digit = [](char c) {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        throw std::invalid_argument("File ID must contain 64 hexadecimal characters");
+    };
+    for (std::size_t i = 0; i < id.size(); ++i) {
+        id[i] = static_cast<std::uint8_t>(digit(text[2 * i]) * 16 + digit(text[2 * i + 1]));
+    }
+    return id;
+}
+
+void download_command(State& state, const std::string& args) {
+    const auto start = args.find_first_not_of(" \t");
+    if (start == std::string::npos) {
+        throw std::invalid_argument("Usage: /download FILE_ID_HEX [output_path]");
+    }
+    const auto split = args.find_first_of(" \t", start);
+    const auto id = parse_digest(std::string_view(args).substr(start, split - start));
+    const auto file = state.catalog.files.find(id);
+    if (file == state.catalog.files.end()) {
+        throw std::invalid_argument("File is not in the catalog");
+    }
+    const auto destination = split == std::string::npos
+        ? fs::path("downloads") / fs::u8path(file->second.record.filename).filename()
+        : command_path(args.substr(split));
+    if (!state.downloads.try_emplace(id, Download{destination, state.storage / "_download", {},
+                                                  Clock::now() + 30s}).second) {
+        throw std::invalid_argument("A download for that file is already in progress");
+    }
+}
+
+} // namespace
+
+void peer_added(State& state, std::uint16_t id, const Send& send) {
+    state.peers.insert(id);
+    state.rebalance_needed = true;
+    for (const auto& [file_id, file] : state.catalog.files) {
+        announce_file(state, id, file, send);
+    }
+}
+
+void peer_removed(State& state, std::uint16_t id) {
+    state.peers.erase(id);
+    state.peer_rtos.erase(id);
+    catalog::remove_peer(state.catalog, id);
+    state.next_repair = {};
+    state.repair_after.clear();
+    if (state.upload && state.upload->destination == id) {
+        state.upload.reset();
+    }
+    for (auto& entry : state.fetches) {
+        if (entry.second.source == id) {
+            entry.second.source = 0;
+        }
+    }
+    for (auto it = state.replicas.begin(); it != state.replicas.end();) {
+        if (it->second.target == id) {
+            it = state.replicas.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = state.notices.begin(); it != state.notices.end();) {
+        if (std::get<0>(it->first) == id) {
+            it = state.notices.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = state.early_owners.begin(); it != state.early_owners.end();) {
+        it->second.erase(id);
+        if (it->second.empty()) {
+            it = state.early_owners.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+void handle(State& state, const wire::Datagram& packet, const Send& send) {
+    const auto sender = packet.header.source_id;
+    const auto now = Clock::now();
+    switch (packet.header.type) {
+    case PacketType::file_list: {
+        const auto& files = std::get<wire::FileList>(packet.payload);
+        for (const auto& file : files) {
+            state.rebalance_needed |= state.catalog.files.count(file.file_id) == 0;
+            catalog::add_file(state.catalog, file);
+            state.repair_after.try_emplace(file.file_id, now + 25s);
+            apply_early(state, file.file_id);
+            send(sender, PacketType::file_list_ack, file.file_id);
+        }
+        std::cout << "Received FILE_LIST from peer " << sender << ": "
+                  << files.size() << " file record(s)\n";
+        break;
+    }
+    case PacketType::chunk_hash: {
+        const auto& hash = std::get<wire::ChunkHash>(packet.payload);
+        if (state.catalog.files.count(hash.chunk.file_id)) {
+            state.rebalance_needed |= catalog::set_chunk_hash(
+                state.catalog, hash.chunk.file_id, hash.chunk.chunk_index, hash.hash);
+        } else {
+            state.early_hashes.try_emplace(key(hash.chunk), hash.hash);
+        }
+        send(sender, PacketType::chunk_hash_ack, hash.chunk);
+        break;
+    }
+    case PacketType::chunk_have: {
+        const auto& chunk = std::get<wire::ChunkRef>(packet.payload);
+        if (state.catalog.files.count(chunk.file_id)) {
+            learn_owner(state, key(chunk), sender);
+        } else {
+            state.early_owners[key(chunk)].insert(sender);
+        }
+        send(sender, PacketType::chunk_have_ack, chunk);
+        break;
+    }
+    case PacketType::file_list_ack:
+        state.notices.erase({sender, packet.header.type, {std::get<wire::Digest>(packet.payload), 0}});
+        break;
+    case PacketType::chunk_hash_ack:
+    case PacketType::chunk_have_ack:
+        state.notices.erase({sender, packet.header.type, key(std::get<wire::ChunkRef>(packet.payload))});
+        break;
+    case PacketType::chunk_request:
+        start_upload(state, sender, std::get<wire::ChunkRequest>(packet.payload), send, now);
+        break;
+    case PacketType::chunk_data:
+        accept_fragment(state, sender, std::get<wire::ChunkData>(packet.payload), send, now);
+        break;
+    case PacketType::chunk_ack:
+        accept_chunk_ack(state, sender, std::get<wire::ChunkAck>(packet.payload));
+        break;
+    case PacketType::chunk_nak: {
+        const auto& nak = std::get<wire::ChunkNak>(packet.payload);
+        const auto chunk = key(nak.chunk);
+        const auto fetch = state.fetches.find(chunk);
+        if (fetch != state.fetches.end() && fetch->second.source == sender &&
+            nak.reason != wire::ChunkNakReason::busy) {
+            fetch->second.source = 0;
+        }
+        if (state.upload && state.upload->destination == sender && state.upload->chunk == chunk &&
+            nak.reason == wire::ChunkNakReason::hash_mismatch) {
+            state.upload.reset();
+        }
+        break;
+    }
+    case PacketType::replicate_req:
+        receive_replica_request(state, sender, key(std::get<wire::ChunkRef>(packet.payload)), send);
+        break;
+    default:
+        break;
+    }
+}
+
+void tick(State& state, const Send& send, Clock::time_point now) {
+    for (auto it = state.notices.begin(); it != state.notices.end();) {
+        auto& notice = it->second;
+        if (now < notice.deadline) {
+            ++it;
+        } else if (notice.retries == notice_retries) {
+            it = state.notices.erase(it);
+        } else {
+            send(std::get<0>(it->first), notice.type, notice.payload);
+            notice.deadline = now + 1s;
+            ++notice.retries;
+            ++it;
+        }
+    }
+    for (auto it = state.replicas.begin(); it != state.replicas.end();) {
+        if (now < it->second.deadline) {
+            ++it;
+        } else if (it->second.retries == 10) {
+            it = state.replicas.erase(it);
+        } else {
+            send(it->second.target, PacketType::replicate_req, reference(it->first.first));
+            it->second.deadline = now + 2s;
+            ++it->second.retries;
+            ++it;
+        }
+    }
+    for (auto it = state.received.begin(); it != state.received.end();) {
+        if (now >= it->second.second) {
+            it = state.received.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (state.rebalance_needed) {
+        state.rebalance_needed = false;
+        rebalance(state);
+    }
+    repair_tick(state, send, now);
+    schedule_downloads(state, now);
+    schedule_replicas(state);
+    fetch_tick(state, send, now);
+    upload_tick(state, send, now);
+}
+
+bool command(State& state, const std::string& line, const Send& send) {
+    if (line == "/files") {
+        const auto& files = state.catalog.files;
+        if (files.empty()) {
+            std::cout << "File catalog is empty.\n";
+        }
+        for (const auto& [id, file] : files) {
+            std::cout << file.record.filename << ": " << file.record.file_size << " bytes, "
+                      << file.chunk_count << " chunks, file_id=" << hex(id) << '\n';
+            for (const auto& [index, owners] : file.chunk_owners) {
+                std::cout << "  chunk " << index << ": peers";
+                for (const auto owner : owners) {
+                    std::cout << ' ' << owner;
+                }
+                std::cout << '\n';
+            }
+        }
+    } else if (line.rfind("/index ", 0) == 0) {
+        index_file(state, command_path(line.substr(7)), send);
+    } else if (line == "/download" || line.rfind("/download ", 0) == 0) {
+        download_command(state, line.substr(9));
+    } else {
+        return false;
+    }
+    return true;
+}
+
+} // namespace p2p::peer_files
