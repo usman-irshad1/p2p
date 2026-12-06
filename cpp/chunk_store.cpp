@@ -33,11 +33,9 @@ void append_hex(string& out, uint32_t value, unsigned digits) {
 }
 
 // Each writer gets a private directory on the destination filesystem.
-struct StagedFile {
-    fs::path directory;
-    fs::path path;
-
-    explicit StagedFile(const fs::path& destination) {
+class StagedFile {
+public:
+    explicit StagedFile(const fs::path& destination) : destination(destination) {
         auto parent = destination.parent_path();
         if (parent.empty()) {
             parent = ".";
@@ -66,19 +64,24 @@ struct StagedFile {
         fs::remove(directory, ignored);
     }
 
-    void publish(const fs::path& destination) const {
+    const fs::path& output_path() const { return path; }
+
+    void publish() const {
         if (!MoveFileExW(path.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING)) {
             const auto error = std::error_code(static_cast<int>(GetLastError()), std::system_category());
             throw fs::filesystem_error("Could not publish file", path, destination, error);
         }
     }
+
+private:
+    fs::path destination;
+    fs::path directory;
+    fs::path path;
 };
 
 // BCrypt supplies SHA-256 through the Windows system library.
-struct Sha256 {
-    BCRYPT_ALG_HANDLE algorithm = nullptr;
-    BCRYPT_HASH_HANDLE hash = nullptr;
-
+class Sha256 {
+public:
     Sha256() {
         if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) {
             throw runtime_error("Could not open SHA-256 provider");
@@ -111,6 +114,10 @@ struct Sha256 {
         }
         return digest;
     }
+
+private:
+    BCRYPT_ALG_HANDLE algorithm = nullptr;
+    BCRYPT_HASH_HANDLE hash = nullptr;
 };
 
 ifstream open_input(const fs::path& path) {
@@ -203,10 +210,10 @@ fs::path store_chunk(const fs::path& storage_dir, const Digest& file_id, uint32_
                      const Bytes& chunk_data) {
     const auto destination = get_chunk_path(storage_dir, file_id, chunk_index);
     const StagedFile staged(destination);
-    auto output = open_output(staged.path);
+    auto output = open_output(staged.output_path());
     write_bytes(output, chunk_data.data(), chunk_data.size());
     output.close();
-    staged.publish(destination);
+    staged.publish();
     return destination;
 }
 
@@ -252,7 +259,7 @@ fs::path assemble_file(const fs::path& storage_dir, const Digest& file_id, uint6
         throw invalid_argument("Chunk count exceeds the addressable index range");
     }
     const StagedFile staged(destination_path);
-    auto output = open_output(staged.path);
+    auto output = open_output(staged.output_path());
     Sha256 hash;
     for (uint64_t index = 0; index < chunk_count; ++index) {
         auto input = open_input(get_chunk_path(storage_dir, file_id, static_cast<uint32_t>(index)));
@@ -262,7 +269,7 @@ fs::path assemble_file(const fs::path& storage_dir, const Digest& file_id, uint6
     if (hash.finish() != file_id) {
         throw invalid_argument("Reassembled file SHA-256 does not match file_id");
     }
-    staged.publish(destination_path);
+    staged.publish();
     return destination_path;
 }
 
