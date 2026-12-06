@@ -7,50 +7,59 @@
 #include <utility>
 
 namespace p2p::protocol {
+
+using std::invalid_argument;
+using std::size_t;
+using std::string;
+using std::string_view;
+using std::uint16_t;
+using std::uint32_t;
+using std::uint64_t;
+using std::uint8_t;
 namespace {
 
-constexpr std::size_t max_payload_size = max_datagram_size - header_size;
+constexpr size_t max_payload_size = max_datagram_size - header_size;
 
 void require(bool valid, const char* message) {
     if (!valid) {
-        throw std::invalid_argument(message);
+        throw invalid_argument(message);
     }
 }
 
-void write_number(Bytes& out, std::uint64_t value, std::size_t width) {
+void write_number(Bytes& out, uint64_t value, size_t width) {
     while (width != 0) {
         --width;
-        out.push_back(static_cast<std::uint8_t>(value >> (8 * width)));
+        out.push_back(static_cast<uint8_t>(value >> (8 * width)));
     }
 }
 
 // A cursor keeps all reads bounds-checked, including variable-length fields.
 struct Reader {
     const Bytes& bytes;
-    std::size_t position = 0;
+    size_t position = 0;
 
-    std::size_t remaining() const { return bytes.size() - position; }
+    size_t remaining() const { return bytes.size() - position; }
 
     template<class Number>
     Number number() {
         require(remaining() >= sizeof(Number), "Truncated integer");
-        std::uint64_t value = 0;
-        for (std::size_t i = 0; i < sizeof(Number); ++i) {
+        uint64_t value = 0;
+        for (size_t i = 0; i < sizeof(Number); ++i) {
             value = (value << 8) | bytes[position++];
         }
         return static_cast<Number>(value);
     }
 
-    template<std::size_t Size>
-    std::array<std::uint8_t, Size> array() {
+    template<size_t Size>
+    std::array<uint8_t, Size> array() {
         require(remaining() >= Size, "Truncated binary field");
-        std::array<std::uint8_t, Size> field{};
+        std::array<uint8_t, Size> field{};
         std::copy_n(bytes.begin() + position, Size, field.begin());
         position += Size;
         return field;
     }
 
-    Bytes take(std::size_t length) {
+    Bytes take(size_t length) {
         require(remaining() >= length, "Truncated payload field");
         const auto begin = bytes.begin() + position;
         position += length;
@@ -65,10 +74,10 @@ const T& payload_as(const Payload& payload) {
     return *value;
 }
 
-bool valid_utf8(std::string_view text) {
-    std::size_t i = 0;
+bool valid_utf8(string_view text) {
+    size_t i = 0;
     while (i < text.size()) {
-        const auto lead = static_cast<std::uint8_t>(text[i++]);
+        const auto lead = static_cast<uint8_t>(text[i++]);
         if (lead < 0x80) {
             continue;
         }
@@ -79,15 +88,15 @@ bool valid_utf8(std::string_view text) {
         if (text.size() - i < length - 1) {
             return false;
         }
-        std::uint32_t codepoint = lead & (0x7f >> length);
+        uint32_t codepoint = lead & (0x7f >> length);
         for (unsigned j = 1; j < length; ++j) {
-            const auto next = static_cast<std::uint8_t>(text[i++]);
+            const auto next = static_cast<uint8_t>(text[i++]);
             if ((next & 0xc0) != 0x80) {
                 return false;
             }
             codepoint = (codepoint << 6) | (next & 0x3f);
         }
-        constexpr std::uint32_t minimum[] = {0, 0, 0x80, 0x800, 0x10000};
+        constexpr uint32_t minimum[] = {0, 0, 0x80, 0x800, 0x10000};
         if (codepoint < minimum[length] || codepoint > 0x10ffff ||
             (codepoint >= 0xd800 && codepoint <= 0xdfff)) {
             return false;
@@ -96,9 +105,9 @@ bool valid_utf8(std::string_view text) {
     return true;
 }
 
-std::string read_text(Reader& in, std::size_t size) {
+string read_text(Reader& in, size_t size) {
     const auto bytes = in.take(size);
-    std::string text(bytes.size(), '\0');
+    string text(bytes.size(), '\0');
     if (!bytes.empty()) {
         std::memcpy(text.data(), bytes.data(), bytes.size());
     }
@@ -113,7 +122,7 @@ void write_peer(Bytes& out, const PeerRecord& peer) {
 }
 
 PeerRecord read_peer(Reader& in) {
-    return {in.number<std::uint16_t>(), in.array<4>(), in.number<std::uint16_t>()};
+    return {in.number<uint16_t>(), in.array<4>(), in.number<uint16_t>()};
 }
 
 void write_chunk(Bytes& out, const ChunkRef& chunk) {
@@ -122,7 +131,7 @@ void write_chunk(Bytes& out, const ChunkRef& chunk) {
 }
 
 ChunkRef read_chunk(Reader& in) {
-    return {in.array<32>(), in.number<std::uint32_t>()};
+    return {in.array<32>(), in.number<uint32_t>()};
 }
 
 bool valid_fragment(const ChunkData& data) {
@@ -168,19 +177,19 @@ void validate_header(const Header& header) {
     }
 }
 
-std::uint16_t sum_words(const Bytes& bytes, bool zero_checksum) {
-    std::uint32_t sum = 0;
-    for (std::size_t i = 0; i < bytes.size(); i += 2) {
+uint16_t sum_words(const Bytes& bytes, bool zero_checksum) {
+    uint32_t sum = 0;
+    for (size_t i = 0; i < bytes.size(); i += 2) {
         if (zero_checksum && i == checksum_offset) {
             continue;
         }
-        sum += static_cast<std::uint32_t>(bytes[i]) << 8;
+        sum += static_cast<uint32_t>(bytes[i]) << 8;
         if (i + 1 < bytes.size()) {
             sum += bytes[i + 1];
         }
         sum = (sum & 0xffff) + (sum >> 16);
     }
-    return static_cast<std::uint16_t>(~sum);
+    return static_cast<uint16_t>(~sum);
 }
 
 Payload read_payload(PacketType type, Reader& in) {
@@ -191,17 +200,17 @@ Payload read_payload(PacketType type, Reader& in) {
     case PacketType::peer_list_req:
         return std::monostate{};
     case PacketType::chat: {
-        const auto session = in.number<std::uint32_t>();
-        const auto sequence = in.number<std::uint32_t>();
+        const auto session = in.number<uint32_t>();
+        const auto sequence = in.number<uint32_t>();
         require(session != 0 && sequence != 0, "CHAT session and sequence must be nonzero");
         return Chat{session, sequence, read_text(in, in.remaining())};
     }
     case PacketType::chunk_request:
-        return ChunkRequest{read_chunk(in), in.number<std::uint32_t>(), in.number<std::uint32_t>()};
+        return ChunkRequest{read_chunk(in), in.number<uint32_t>(), in.number<uint32_t>()};
     case PacketType::heartbeat:
-        return Heartbeat{in.number<std::uint16_t>(), in.number<std::uint32_t>()};
+        return Heartbeat{in.number<uint16_t>(), in.number<uint32_t>()};
     case PacketType::join_ack: {
-        const auto count = in.number<std::uint16_t>();
+        const auto count = in.number<uint16_t>();
         require(in.remaining() == 8u * count, "JOIN_ACK length disagrees with peer count");
         PeerList peers;
         peers.reserve(count);
@@ -211,21 +220,21 @@ Payload read_payload(PacketType type, Reader& in) {
         return peers;
     }
     case PacketType::chunk_data: {
-        ChunkData data{read_chunk(in), in.number<std::uint32_t>(),
-                       in.number<std::uint32_t>(), {}};
+        ChunkData data{read_chunk(in), in.number<uint32_t>(),
+                       in.number<uint32_t>(), {}};
         data.fragment_data = in.take(in.remaining());
         require(valid_fragment(data), "Fragment extends beyond the chunk");
         return data;
     }
     case PacketType::file_list: {
-        const auto count = in.number<std::uint16_t>();
+        const auto count = in.number<uint16_t>();
         require(count <= in.remaining() / 46, "FILE_LIST has incomplete records");
         FileList files;
         files.reserve(count);
         for (unsigned i = 0; i < count; ++i) {
-            FileRecord file{in.array<32>(), in.number<std::uint64_t>(),
-                            in.number<std::uint32_t>(), {}};
-            const auto length = in.number<std::uint16_t>();
+            FileRecord file{in.array<32>(), in.number<uint64_t>(),
+                            in.number<uint32_t>(), {}};
+            const auto length = in.number<uint16_t>();
             file.filename = read_text(in, length);
             files.push_back(std::move(file));
         }
@@ -240,24 +249,24 @@ Payload read_payload(PacketType type, Reader& in) {
         return read_peer(in);
     case PacketType::chunk_nak: {
         const auto chunk = read_chunk(in);
-        const auto reason = static_cast<ChunkNakReason>(in.number<std::uint8_t>());
+        const auto reason = static_cast<ChunkNakReason>(in.number<uint8_t>());
         require(valid_reason(reason), "Unknown CHUNK_NAK reason");
         return ChunkNak{chunk, reason};
     }
     case PacketType::chunk_ack:
-        return ChunkAck{read_chunk(in), in.number<std::uint32_t>(), in.number<std::uint32_t>()};
+        return ChunkAck{read_chunk(in), in.number<uint32_t>(), in.number<uint32_t>()};
     case PacketType::chunk_hash:
         return ChunkHash{read_chunk(in), in.array<32>()};
     case PacketType::file_list_ack:
         return in.array<32>();
     }
-    throw std::invalid_argument("Unknown packet type");
+    throw invalid_argument("Unknown packet type");
 }
 
 } // namespace
 
-PacketType get_packet_type(std::string_view name) {
-    constexpr std::string_view names[] = {
+PacketType get_packet_type(string_view name) {
+    constexpr string_view names[] = {
         "JOIN", "CHAT", "CHUNK_REQUEST", "LEAVE", "HEARTBEAT", "ACK", "JOIN_ACK",
         "CHUNK_DATA", "FILE_LIST", "CHUNK_HAVE", "REPLICATE_REQ", "NEW_PEER",
         "CHUNK_NAK", "CHUNK_ACK", "CHUNK_HASH", "CHUNK_HASH_ACK", "FILE_LIST_ACK",
@@ -274,11 +283,11 @@ PacketType get_packet_type(std::string_view name) {
     return static_cast<PacketType>(found - std::begin(names));
 }
 
-std::uint16_t checksum(const Bytes& bytes) {
+uint16_t checksum(const Bytes& bytes) {
     return sum_words(bytes, false);
 }
 
-std::uint16_t compute_checksum(const Bytes& datagram) {
+uint16_t compute_checksum(const Bytes& datagram) {
     require(datagram.size() >= header_size, "Datagram is shorter than the header");
     return sum_words(datagram, true);
 }
@@ -338,7 +347,7 @@ Bytes encode_payload(PacketType type, const Payload& payload) {
     }
     case PacketType::file_list: {
         const auto& files = payload_as<FileList>(payload);
-        constexpr std::size_t record_size = 46;
+        constexpr size_t record_size = 46;
         require(files.size() <= (max_payload_size - 2) / record_size, "Too many FILE_LIST records");
         write_number(out, files.size(), 2);
         for (const auto& file : files) {
@@ -368,7 +377,7 @@ Bytes encode_payload(PacketType type, const Payload& payload) {
         const auto& nak = payload_as<ChunkNak>(payload);
         require(valid_reason(nak.reason), "Unknown CHUNK_NAK reason");
         write_chunk(out, nak.chunk);
-        out.push_back(static_cast<std::uint8_t>(nak.reason));
+        out.push_back(static_cast<uint8_t>(nak.reason));
         break;
     }
     case PacketType::chunk_ack: {
@@ -390,7 +399,7 @@ Bytes encode_payload(PacketType type, const Payload& payload) {
         break;
     }
     default:
-        throw std::invalid_argument("Unknown packet type");
+        throw invalid_argument("Unknown packet type");
     }
     return out;
 }
@@ -410,7 +419,7 @@ Bytes make_datagram(Header header, const Payload& payload) {
     out.reserve(header_size + encoded.size());
     write_number(out, header.source_id, 2);
     write_number(out, header.destination_id, 2);
-    out.push_back(static_cast<std::uint8_t>(header.type));
+    out.push_back(static_cast<uint8_t>(header.type));
     out.push_back(header.version);
     write_number(out, header.flags, 2);
     write_number(out, header.group_id, 4);
@@ -420,8 +429,8 @@ Bytes make_datagram(Header header, const Payload& payload) {
     write_number(out, 0, 2);
     out.insert(out.end(), encoded.begin(), encoded.end());
     const auto value = compute_checksum(out);
-    out[checksum_offset] = static_cast<std::uint8_t>(value >> 8);
-    out[checksum_offset + 1] = static_cast<std::uint8_t>(value);
+    out[checksum_offset] = static_cast<uint8_t>(value >> 8);
+    out[checksum_offset + 1] = static_cast<uint8_t>(value);
     return out;
 }
 
@@ -430,10 +439,10 @@ Datagram check_datagram(const Bytes& datagram) {
     require(datagram.size() <= max_datagram_size, "Datagram exceeds 1,024 bytes");
     Reader in{datagram};
     Header header{
-        in.number<std::uint16_t>(), in.number<std::uint16_t>(),
-        static_cast<PacketType>(in.number<std::uint8_t>()), in.number<std::uint8_t>(),
-        in.number<std::uint16_t>(), in.number<std::uint32_t>(), in.number<std::uint16_t>(),
-        in.number<std::uint16_t>(), in.number<std::uint16_t>(), in.number<std::uint16_t>()
+        in.number<uint16_t>(), in.number<uint16_t>(),
+        static_cast<PacketType>(in.number<uint8_t>()), in.number<uint8_t>(),
+        in.number<uint16_t>(), in.number<uint32_t>(), in.number<uint16_t>(),
+        in.number<uint16_t>(), in.number<uint16_t>(), in.number<uint16_t>()
     };
     validate_header(header);
     require(in.remaining() == header.payload_length, "Payload length disagrees with header");
@@ -443,14 +452,14 @@ Datagram check_datagram(const Bytes& datagram) {
     return {header, std::move(payload)};
 }
 
-Bytes make_ack_datagram(std::uint16_t receiver_id, std::uint16_t sender_id,
-                        std::uint16_t acknowledged_seq_no) {
+Bytes make_ack_datagram(uint16_t receiver_id, uint16_t sender_id,
+                        uint16_t acknowledged_seq_no) {
     Header header{receiver_id, sender_id, PacketType::ack};
     header.ack_no = acknowledged_seq_no;
     return make_datagram(header);
 }
 
-Bytes make_ack_for_chat(const Bytes& chat_datagram, std::uint16_t receiver_id) {
+Bytes make_ack_for_chat(const Bytes& chat_datagram, uint16_t receiver_id) {
     const auto header = check_datagram(chat_datagram).header;
     require(header.type == PacketType::chat, "Can only ACK a CHAT packet");
     require(header.destination_id == receiver_id, "CHAT is addressed to a different peer");
