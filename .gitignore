@@ -3,3 +3,5 @@ __pycache__/
 peer_chunks/
 downloads/
 *.part
+
+/cpp/build/

@@ -14,23 +14,42 @@ param(
 
     [string]$Bootstrap,
 
-    [ValidateRange(2, 256)]
+    [ValidateRange(2, 32)]
     [int]$ExpectedPeers = 4,
 
-    [string]$TestId = "demo1"
+    [string]$TestId = "demo1",
+
+    [string]$CppExe,
+
+    [switch]$CheckFiles,
+
+    [ValidateRange(10, 3600)]
+    [int]$Timeout = 120
 )
 
+if ($CppExe) {
+    $CppExe = (Resolve-Path -LiteralPath $CppExe -ErrorAction Stop).Path
+}
 Set-Location $PSScriptRoot
 
 $argsList = @(
+    "-B",
     "integration_test.py",
     "--lan",
     "--port", "$Port",
     "--name", $Name,
     "--test-id", $TestId,
     "--expected-peers", "$ExpectedPeers",
-    "--ip", $IP
+    "--ip", $IP,
+    "--timeout", "$Timeout"
 )
+
+if ($CppExe) {
+    $argsList += @("--cpp-exe", $CppExe)
+}
+if ($CheckFiles) {
+    $argsList += "--check-files"
+}
 
 if ($Role -eq "peer") {
     if (-not $Bootstrap) {
