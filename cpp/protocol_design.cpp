@@ -28,9 +28,9 @@ void write_number(Bytes& out, uint64_t value, size_t width) {
 }
 
 // A cursor keeps all reads bounds-checked, including variable-length fields.
-struct Reader {
-    const Bytes& bytes;
-    size_t position = 0;
+class PacketReader {
+public:
+    explicit PacketReader(const Bytes& bytes) : bytes(bytes) {}
 
     size_t remaining() const { return bytes.size() - position; }
 
@@ -59,6 +59,10 @@ struct Reader {
         position += length;
         return Bytes(begin, begin + length);
     }
+
+private:
+    const Bytes& bytes;
+    size_t position = 0;
 };
 
 template<class T>
@@ -99,7 +103,7 @@ bool valid_utf8(string_view text) {
     return true;
 }
 
-string read_text(Reader& in, size_t size) {
+string read_text(PacketReader& in, size_t size) {
     const auto bytes = in.take(size);
     string text(bytes.size(), '\0');
     if (!bytes.empty()) {
@@ -115,7 +119,7 @@ void write_peer(Bytes& out, const PeerRecord& peer) {
     write_number(out, peer.port, 2);
 }
 
-PeerRecord read_peer(Reader& in) {
+PeerRecord read_peer(PacketReader& in) {
     return {in.number<uint16_t>(), in.array<4>(), in.number<uint16_t>()};
 }
 
@@ -124,7 +128,7 @@ void write_chunk(Bytes& out, const ChunkRef& chunk) {
     write_number(out, chunk.chunk_index, 4);
 }
 
-ChunkRef read_chunk(Reader& in) {
+ChunkRef read_chunk(PacketReader& in) {
     return {in.array<32>(), in.number<uint32_t>()};
 }
 
@@ -186,7 +190,7 @@ uint16_t sum_words(const Bytes& bytes, bool zero_checksum) {
     return static_cast<uint16_t>(~sum);
 }
 
-Payload read_payload(PacketType type, Reader& in) {
+Payload read_payload(PacketType type, PacketReader& in) {
     switch (type) {
     case PacketType::join:
     case PacketType::leave:
@@ -400,7 +404,7 @@ Bytes encode_payload(PacketType type, const Payload& payload) {
 
 Payload decode_payload(PacketType type, const Bytes& payload) {
     require(payload.size() <= max_payload_size, "Payload exceeds the datagram limit");
-    Reader reader{payload};
+    PacketReader reader{payload};
     auto decoded = read_payload(type, reader);
     require(reader.remaining() == 0, "Unexpected trailing payload bytes");
     return decoded;
@@ -431,7 +435,7 @@ Bytes make_datagram(Header header, const Payload& payload) {
 Datagram check_datagram(const Bytes& datagram) {
     require(datagram.size() >= header_size, "Datagram is shorter than the header");
     require(datagram.size() <= max_datagram_size, "Datagram exceeds 1,024 bytes");
-    Reader in{datagram};
+    PacketReader in{datagram};
     Header header{
         in.number<uint16_t>(), in.number<uint16_t>(),
         static_cast<PacketType>(in.number<uint8_t>()), in.number<uint8_t>(),
