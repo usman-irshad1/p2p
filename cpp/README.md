@@ -12,15 +12,15 @@ The C++ peer builds and runs independently and can communicate with Python peers
 
 ### Build
 
-Install Git and a Windows MinGW-w64 compiler with C++17 support. Open PowerShell and run:
+Install Git and a Windows MinGW-w64 compiler with C++17 support. In the commands below, replace the example compiler path with the full path to your compatible `g++.exe` if it differs. Open PowerShell and run:
 
 ```powershell
 Set-Location -LiteralPath $env:USERPROFILE
 git clone https://github.com/usman-irshad1/p2p.git
 Set-Location -LiteralPath '.\p2p\cpp'
-Get-Command g++ -CommandType Application -TotalCount 1
-.\build.ps1
-.\build\p2p_peer.exe --selftest
+$compiler = 'C:\Strawberry\c\bin\g++.exe'
+.\build.ps1 -Compiler $compiler
+if ($?) { .\build\p2p_peer.exe --selftest }
 ```
 
 `$env:USERPROFILE` points to your own Windows profile, regardless of your username. If you already cloned the repository or saved it elsewhere, skip the clone and use `Set-Location -LiteralPath 'D:\Projects\p2p\cpp'` with your actual checkout path. Run the build and test commands from that `cpp` folder.
