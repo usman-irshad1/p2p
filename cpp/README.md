@@ -149,17 +149,33 @@ The peer stores shared chunks under `peer_chunks\<port>` relative to its working
 
 ## Run across computers on a LAN
 
-Build or copy the executable to each computer. Use each machine's own LAN IPv4 address for `--ip` and the first machine's LAN address for the join target. The addresses below are examples. Separate computers can use the same port. If Windows Firewall prompts you, allow the peer on the private network used for the test.
+### Manual four-computer LAN walkthrough
+
+On each Windows computer, run `ipconfig` and find **IPv4 Address** under the connected Wi-Fi or Ethernet adapter. Use the same LAN on all four computers. Replace the example IPs below with the current addresses. Every joiner uses computer 1's IP and port in its bootstrap argument.
+
+Build the executable on each computer and run the matching command from its `cpp` folder. Start computer 1 first. If Windows Firewall blocks incoming traffic, allow the peer on the network in use or ask the computer's administrator to permit inbound UDP on that computer's selected port.
 
 ```powershell
-# First computer
-.\build\p2p_peer.exe 5000 --ip 192.168.1.10
+# Computer 1
+.\build\p2p_peer.exe 5000 --ip 192.168.18.127
 
-# Second computer
-.\build\p2p_peer.exe 5000 192.168.1.10:5000 --ip 192.168.1.11
+# Computer 2
+.\build\p2p_peer.exe 5001 192.168.18.127:5000 --ip 192.168.18.145
+
+# Computer 3
+.\build\p2p_peer.exe 5002 192.168.18.127:5000 --ip 192.168.18.146
+
+# Computer 4
+.\build\p2p_peer.exe 5003 192.168.18.127:5000 --ip 192.168.18.147
 ```
 
-### Four-computer LAN test
+1. **Check membership and chat.** Enter `/peers` in each running peer and confirm it lists the other three. Type a different group message from each computer and check that all three recipients see it.
+2. **Share files.** On each peer, run `/index "C:\path\to\file1.bin"` and `/index "C:\path\to\file2.bin"` with two distinct files of at least 2 MiB each. Run `/files` on another peer to see the catalog and chunk owners.
+3. **Download.** Copy the full file ID and enter `/download FILE_ID_HEX "received.bin"` in another peer. Wait for `Downloaded and verified file`.
+4. **Check failover.** Choose a sufficiently large replicated file. Start a new download with a different output filename, then stop one peer that is serving chunks while the download is still active. Close its window to simulate an abrupt exit, or enter `/quit` to test a graceful departure. If the download finishes before the source stops, repeat with a larger file. Check that the download finishes while another copy of each needed chunk remains available.
+5. **Verify the result.** Run `Get-FileHash -Algorithm SHA256 'C:\path\to\original.bin'` on the source computer and `Get-FileHash -Algorithm SHA256 '.\received.bin'` on the receiving computer, using the actual paths and filenames. The hashes should match.
+
+### Automated four-computer LAN test
 
 Connect the four computers to the same LAN. On each computer, run:
 
