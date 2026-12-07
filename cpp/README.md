@@ -25,10 +25,10 @@ Get-Command g++ -CommandType Application -TotalCount 1
 
 `$env:USERPROFILE` points to your own Windows profile, regardless of your username. If you already cloned the repository or saved it elsewhere, skip the clone and use `Set-Location -LiteralPath 'D:\Projects\p2p\cpp'` with your actual checkout path. Run the build and test commands from that `cpp` folder.
 
-The build uses the first `g++` on PATH. If it is missing or you want a different installation, replace the example path below with the full path to your own `g++.exe`. Run the self-test after the build succeeds.
+The build uses the first `g++` on PATH. If compilation reports a missing `string_view` or `filesystem` header, select a newer MinGW-w64 compiler with C++17 library support. The example below uses the tested Strawberry Perl compiler path. Replace it with the full path to your compatible `g++.exe`. After a failed build, an executable from an earlier build may still be present. Run the self-test only after the build prints `Built`.
 
 ```powershell
-.\build.ps1 -Compiler 'C:\MinGW\bin\g++.exe'
+.\build.ps1 -Compiler 'C:\Strawberry\c\bin\g++.exe'
 .\build\p2p_peer.exe --selftest
 ```
 
