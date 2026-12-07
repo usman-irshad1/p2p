@@ -159,7 +159,33 @@ Build or copy the executable to each computer. Use each machine's own LAN IPv4 a
 .\build\p2p_peer.exe 5000 192.168.1.10:5000 --ip 192.168.1.11
 ```
 
-Repeat the second command on other computers with their own local IPv4 addresses. For a scripted LAN check, use [run_lan_test.ps1](run_lan_test.ps1). Use `-Role bootstrap` on the first computer and `-Role peer -Bootstrap 192.168.1.10:5000` on each joiner. Supply a unique `-Name`, the local `-IP`, and `-Port 5000` on each run. Use the same `-ExpectedPeers` and `-TestId` everywhere and include `-CheckFiles` on all participants to verify file transfer.
+### Four-computer LAN test
+
+Connect the four computers to the same LAN. On each computer, run:
+
+```powershell
+ipconfig
+```
+
+Find **IPv4 Address** under the connected Wi-Fi or Ethernet adapter. Substitute each computer's address for its example `-IP`. In all three join commands, replace the example `-Bootstrap` address with computer 1's IPv4 address. Allow inbound UDP on port 5000.
+
+After building, run one command per computer from its `cpp` folder. Start computer 1 first.
+
+```powershell
+# Computer 1
+.\run_lan_test.ps1 -Role bootstrap -Name peer1 -IP 192.168.1.10 -Port 5000 -ExpectedPeers 4 -TestId cpp-lan -CheckFiles
+
+# Computer 2
+.\run_lan_test.ps1 -Role peer -Name peer2 -IP 192.168.1.11 -Port 5000 -Bootstrap 192.168.1.10:5000 -ExpectedPeers 4 -TestId cpp-lan -CheckFiles
+
+# Computer 3
+.\run_lan_test.ps1 -Role peer -Name peer3 -IP 192.168.1.12 -Port 5000 -Bootstrap 192.168.1.10:5000 -ExpectedPeers 4 -TestId cpp-lan -CheckFiles
+
+# Computer 4
+.\run_lan_test.ps1 -Role peer -Name peer4 -IP 192.168.1.13 -Port 5000 -Bootstrap 192.168.1.10:5000 -ExpectedPeers 4 -TestId cpp-lan -CheckFiles
+```
+
+Look for `C++ LAN FILE TEST PASSED` on all four computers. Omit `-CheckFiles` on all four for a chat-only run.
 
 ## Architecture
 
