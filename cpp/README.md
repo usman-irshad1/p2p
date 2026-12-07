@@ -47,7 +47,7 @@ Type `/peers` to see the other peers. Type a line of text and press Enter to sen
 | --- | --- |
 | `Hello everyone` | Sends a group message. |
 | `/peers` | Lists active peers and their IDs. |
-| `/msg PEER_ID Hello` | Sends a direct message to one peer on versions that include `/msg`. Use an ID from `/peers`. |
+| `/msg PEER_ID Hello` | Sends a direct message to one peer using an ID from `/peers`. |
 | `/index "C:\path\to\sample.bin"` | Shares an existing file and prints its file ID. |
 | `/files` | Lists known files and their IDs. |
 | `/download FILE_ID_HEX "received.bin"` | Downloads the file to the given path. Replace the placeholder with the full ID from `/files`. |
@@ -137,6 +137,34 @@ Run these from `cpp` after building.
 To demonstrate failover manually, run four peers and stop a peer serving chunks during an active download. Confirm that the download finishes and the SHA-256 matches the original.
 
 Set `$env:P2P_TEST_TRACE = '1'` before launching a peer to enable diagnostic output.
+
+The fault suite also checks private-message isolation after ACK loss, two replicas per chunk, catalog recovery, and a late peer downloading an existing file. A complete run ends with `C++ FAULT TESTS PASSED`.
+
+For a manual direct-message check, get the recipient's ID with `/peers` and send `/msg PEER_ID Hello`. Verify the intended recipient sees the message once and the other peers do not display it.
+
+### Manual feature checks
+
+Start the four localhost peers from the quick start. Use a fresh storage directory for each test run so old replicas cannot affect the result.
+
+| Feature | What to do | Expected result |
+| --- | --- | --- |
+| Membership and ordered chat | Send three numbered lines from one peer, then send a reply from another. | Each recipient sees the numbered lines once and in order. |
+| Distributed storage | Index a file of at least 2 MiB. Run `/files` after replication settles. | Other peers learn the file ID. The integration suite checks two stored copies per chunk and distributed ownership. |
+| Download and integrity | Run `/download FILE_ID_HEX "received.bin"` on another peer. Compare the source and destination SHA-256 hashes. | The hashes match. In PowerShell use `Get-FileHash`; on Linux use `sha256sum`. |
+| Late join | With the file already shared, start a fifth peer on port 5004 using the original bootstrap address. Run `/files` and download from the new peer. | The new peer discovers the existing catalog and retrieves a verified copy. |
+| Graceful exit and crash | Exit one peer normally. In a separate run, terminate a peer serving chunks during a download. | The group removes the departed peer. The download can switch sources when a valid replica remains. Use the automated fault scenario to reliably time the crash. |
+
+### Mixed Python and C++ interoperability
+
+On Windows, build the C++ executable first and run the following commands from the repository's `python` folder in separate PowerShell terminals. The Python helper starts Python by default and starts C++ when passed `-CppExe`. Use a different name and port for each terminal.
+
+```powershell
+.\run_lan_test.ps1 -Role bootstrap -Name py1 -IP 127.0.0.1 -Port 5100 -ExpectedPeers 3 -TestId mixed -CheckFiles
+.\run_lan_test.ps1 -Role peer -Name cpp1 -IP 127.0.0.1 -Port 5101 -Bootstrap 127.0.0.1:5100 -ExpectedPeers 3 -TestId mixed -CheckFiles -CppExe ..\cpp\build\p2p_peer.exe
+.\run_lan_test.ps1 -Role peer -Name py2 -IP 127.0.0.1 -Port 5102 -Bootstrap 127.0.0.1:5100 -ExpectedPeers 3 -TestId mixed -CheckFiles
+```
+
+Each participant checks group chat and the bootstrap's generated file. To exercise file sharing in the opposite direction, add `-CppExe ..\cpp\build\p2p_peer.exe` to the bootstrap command and start the joiner named `cpp1` in Python by removing that argument.
 
 ## Source layout
 

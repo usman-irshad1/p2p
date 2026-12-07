@@ -33,14 +33,14 @@ A Computer Networks project built with Python sockets and an application-layer r
 
 ```bash
 git clone https://github.com/usman-irshad1/p2p.git
-cd p2p
+cd p2p/python
 ```
 
 The examples use `python`. On systems where Python 3 is named `python3`, substitute that command.
 
 ### 2. Start four peers
 
-Open four terminals in the project directory. Start the bootstrap peer first:
+Open four terminals in the repository's python folder. Start the bootstrap peer first:
 
 ```bash
 python p2p_file.py 5000
@@ -180,6 +180,16 @@ These are implementation settings, not measured throughput guarantees.
 
 </details>
 
+### Protocol v2 on the wire
+
+A UDP datagram contains one application packet, up to 1,024 bytes including its 20-byte header. Integers are big-endian. The header holds source and destination peer IDs (2 bytes each), type and version (1 each), flags (2), group ID (4), sequence number, ACK number, payload length, and checksum (2 each). Flags and group ID are reserved as zero. The 16-bit Internet checksum covers the header and payload with the checksum field cleared before calculation.
+
+- **Discovery.** `JOIN` goes to the bootstrap address. `JOIN_ACK` assigns the peer ID and provides a peer snapshot. `HEARTBEAT`, `LEAVE`, and `PEER_LIST_REQ` maintain and repair membership.
+- **Chat.** `CHAT` carries a session ID, a per-stream message sequence, and UTF-8 text. `ACK` names the exact packet sequence. A duplicate gets another ACK without a second display.
+- **Files.** `FILE_LIST`, `CHUNK_HASH`, and `CHUNK_HAVE` advertise metadata, expected digests and replica locations. Each has its own acknowledgment. `CHUNK_REQUEST` requests a byte range, `CHUNK_DATA` supplies fragments, and `CHUNK_ACK` combines the contiguous offset with a 32-bit selective acknowledgment bitmap. `CHUNK_NAK` reports a request failure such as a busy sender. The receiver verifies chunk hashes and the final file SHA-256.
+
+See the [protocol specification](../protocol.md) for packet IDs, field offsets, payloads, and message sequences.
+
 ## Verification
 
 Run the unit suite:
@@ -223,6 +233,30 @@ The top-level checker runs the unit suite, chooses free consecutive UDP ports an
 | Source crash, download recovery, timeout removal and replica repair | Passed |
 
 The table summarizes successful localhost test runs. It does not establish reliability across every loss pattern or real LAN deployment.
+
+### Manual feature checks
+
+Start the four localhost peers from the quick start. Use a fresh storage directory for each test run so old replicas cannot affect the result.
+
+| Feature | What to do | Expected result |
+| --- | --- | --- |
+| Membership and ordered chat | Send three numbered lines from one peer, then send a reply from another. | Each recipient sees the numbered lines once and in order. |
+| Distributed storage | Index a file of at least 2 MiB. Run `/files` after replication settles. | Other peers learn the file ID. The integration suite checks two stored copies per chunk and distributed ownership. |
+| Download and integrity | Run `/download FILE_ID_HEX "received.bin"` on another peer. Compare the source and destination SHA-256 hashes. | The hashes match. In PowerShell use `Get-FileHash`; on Linux use `sha256sum`. |
+| Late join | With the file already shared, start a fifth peer on port 5004 using the original bootstrap address. Run `/files` and download from the new peer. | The new peer discovers the existing catalog and retrieves a verified copy. |
+| Graceful exit and crash | Exit one peer normally. In a separate run, terminate a peer serving chunks during a download. | The group removes the departed peer. The download can switch sources when a valid replica remains. Use the automated fault scenario to reliably time the crash. |
+
+### Mixed Python and C++ interoperability
+
+On Windows, build the C++ executable first and run the following commands from the repository's `python` folder in separate PowerShell terminals. The Python helper starts Python by default and starts C++ when passed `-CppExe`. Use a different name and port for each terminal.
+
+```powershell
+.\run_lan_test.ps1 -Role bootstrap -Name py1 -IP 127.0.0.1 -Port 5100 -ExpectedPeers 3 -TestId mixed -CheckFiles
+.\run_lan_test.ps1 -Role peer -Name cpp1 -IP 127.0.0.1 -Port 5101 -Bootstrap 127.0.0.1:5100 -ExpectedPeers 3 -TestId mixed -CheckFiles -CppExe ..\cpp\build\p2p_peer.exe
+.\run_lan_test.ps1 -Role peer -Name py2 -IP 127.0.0.1 -Port 5102 -Bootstrap 127.0.0.1:5100 -ExpectedPeers 3 -TestId mixed -CheckFiles
+```
+
+Each participant checks group chat and the bootstrap's generated file. To exercise file sharing in the opposite direction, add `-CppExe ..\cpp\build\p2p_peer.exe` to the bootstrap command and start the joiner named `cpp1` in Python by removing that argument.
 
 ### Saved localhost measurements
 
