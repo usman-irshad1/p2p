@@ -44,7 +44,7 @@ Set-Location -LiteralPath (Join-Path $env:USERPROFILE 'p2p\cpp')
 
 If you cloned elsewhere, use the full path to your checkout's `cpp` folder.
 
-Open four PowerShell terminals in the cloned repository's `cpp` folder. Start terminal 1 first, then run one of the remaining commands in each of the other terminals. Each local peer needs a different UDP port.
+Start the bootstrap in terminal 1. Run one join command in each remaining terminal.
 
 | Terminal | Command |
 | --- | --- |
@@ -53,26 +53,92 @@ Open four PowerShell terminals in the cloned repository's `cpp` folder. Start te
 | 3 | `.\build\p2p_peer.exe 5002 127.0.0.1:5000` |
 | 4 | `.\build\p2p_peer.exe 5003 127.0.0.1:5000` |
 
-Type `/peers` to see the other peers. Type a line of text and press Enter to send it to the group. Chat works with two peers. Start at least three peers before sharing files so that the network can distribute two copies of each chunk.
+![Bootstrap starts on port 5000 and discovers the three joiners](images/bootstrap-chat.png)
 
-| Input at the peer prompt | What it does |
-| --- | --- |
-| `Hello everyone` | Sends a group message. |
-| `/peers` | Lists active peers and their IDs. |
-| `/msg PEER_ID Hello` | Sends a direct message to one peer using an ID from `/peers`. |
-| `/index "C:\path\to\sample.bin"` | Shares an existing file and prints its file ID. |
-| `/files` | Lists known files and their IDs. |
-| `/download FILE_ID_HEX "received.bin"` | Downloads the file to the given path. Replace the placeholder with the full ID from `/files`. |
-| `/quit` | Leaves the group and closes the peer. |
+### Send a group message
 
-A direct message uses the normal CHAT wire format and adds a `[private]` label. It is addressed to one peer and travels as plaintext over UDP.
+In the running peer on port 5003, type the message and press Enter.
+
+```text
+Hello everyone
+```
+
+![Peer on port 5003 sends the group message](images/peer-5003-send.png)
+
+<details>
+<summary>Compare the group message in the receiving terminals</summary>
+
+![Peer on port 5001 receives the message](images/peer-5001-chat.png)
+
+![Peer on port 5002 receives the message](images/peer-5002-chat.png)
+
+![Peer on port 5002 still displays the same group message](images/peer-5002-chat-followup.png)
+
+</details>
+
+### List peers and send a direct message
+
+In the sender's peer terminal, list the active peer IDs.
+
+```text
+/peers
+```
+
+![The sender lists three active peers and their IDs](images/peer-list.png)
+
+Replace `PEER_ID` with the recipient's current ID from the list.
+
+```text
+/msg PEER_ID Hello
+```
+
+![The sender enters a direct message using the bootstrap peer ID](images/direct-message-sent.png)
+
+![The recipient sees the message with the private label](images/direct-message-received.png)
+
+Direct messages travel as plaintext over UDP. Enter `/quit` when you want a peer to leave and close.
 
 ## Share and verify a file
 
-1. Choose an existing file of at least 2 MiB to see placement across several chunks. Enter `/index "C:\path\to\sample.bin"` in one peer.
-2. In another peer, enter `/files`. Wait for the catalog update if the file has just been indexed, then copy its full hexadecimal ID.
-3. Enter `/download FILE_ID_HEX "received.bin"` in that second peer. Wait for completion.
-4. In PowerShell, compare the SHA-256 hashes. The downloaded file should have the same hash as the original.
+### Check the starting catalog
+
+Enter `/files` in a peer terminal. A fresh session reports an empty catalog until a file is indexed.
+
+![The peer shows an empty file catalog](images/empty-file-catalog.png)
+
+### Index a file
+
+With at least three peers running, pick a file of at least 2 MiB to see placement across several chunks. Replace the example path with your file's full path and enter the command in one peer.
+
+```text
+/index "C:\path\to\sample.bin"
+```
+
+![The sharing peer indexes the PowerPoint into 22 chunks](images/file-indexing.png)
+
+### Find the file ID on another peer
+
+In a different peer, enter `/files`. Wait for the catalog update if needed, then copy the full hexadecimal file ID.
+
+![The receiving peer lists the file ID and chunk owners](images/chunk-replica-catalog.png)
+
+### Download the file
+
+In that same peer, replace `FILE_ID_HEX` with the copied ID. The output can be a filename or a full path ending in a filename. Choose a new filename to keep the original.
+
+```text
+/download FILE_ID_HEX "received.bin"
+```
+
+A folder-only destination causes the save error shown below. The retry uses a complete path and prints `Downloaded and verified file`.
+
+![The terminal shows the folder-only error and the successful retry with a filename](images/download-verified-terminal.png)
+
+![File Explorer shows the received PowerPoint alongside the original](images/downloaded-file-explorer.png)
+
+### Compare file hashes
+
+In PowerShell, run the following with the actual paths to the original and received files. Both SHA-256 hashes should match.
 
 ```powershell
 Get-FileHash -Algorithm SHA256 'C:\path\to\sample.bin'
