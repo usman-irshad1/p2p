@@ -36,6 +36,8 @@ git clone https://github.com/usman-irshad1/p2p.git
 cd p2p/python
 ```
 
+In Windows PowerShell, run `Set-Location -LiteralPath $env:USERPROFILE` before the clone. In Bash, run `cd ~`. If the repository already exists, open its `python` folder directly. Replace example profile names, file paths, and LAN addresses with your own values.
+
 The examples use `python`. On systems where Python 3 is named `python3`, substitute that command.
 
 ### 2. Start four peers

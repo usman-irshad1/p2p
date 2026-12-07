@@ -1,7 +1,7 @@
 param([string]$Compiler = 'g++')
 
 $ErrorActionPreference = 'Stop'
-$compilerPath = (Get-Command -Name $Compiler -CommandType Application -ErrorAction Stop).Source
+$compilerPath = (Get-Command -Name $Compiler -CommandType Application -TotalCount 1 -ErrorAction Stop).Source
 $build = Join-Path $PSScriptRoot 'build'
 $null = New-Item -ItemType Directory -Path $build -Force
 $sources = @('p2p_file.cpp', 'peer_files.cpp', 'protocol_design.cpp',

@@ -12,20 +12,24 @@ The C++ peer builds and runs independently and can communicate with Python peers
 
 ### Build
 
-Install Git and a Windows MinGW-w64 compiler with C++17 support. In PowerShell, run:
+Install Git and a Windows MinGW-w64 compiler with C++17 support. Open PowerShell and run:
 
 ```powershell
+Set-Location -LiteralPath $env:USERPROFILE
 git clone https://github.com/usman-irshad1/p2p.git
-Set-Location p2p\cpp
-Get-Command g++
+Set-Location -LiteralPath '.\p2p\cpp'
+Get-Command g++ -CommandType Application -TotalCount 1
 .\build.ps1
 .\build\p2p_peer.exe --selftest
 ```
 
-If `Get-Command g++` cannot find your compiler, pass its full path to the build script. For example, use the following if you already have Strawberry Perl's compiler installed there.
+`$env:USERPROFILE` points to your own Windows profile, regardless of your username. If you already cloned the repository or saved it elsewhere, skip the clone and use `Set-Location -LiteralPath 'D:\Projects\p2p\cpp'` with your actual checkout path. Run the build and test commands from that `cpp` folder.
+
+The build uses the first `g++` on PATH. If it is missing or you want a different installation, replace the example path below with the full path to your own `g++.exe`. Run the self-test after the build succeeds.
 
 ```powershell
-.\build.ps1 -Compiler 'C:\Strawberry\c\bin\g++.exe'
+.\build.ps1 -Compiler 'C:\MinGW\bin\g++.exe'
+.\build\p2p_peer.exe --selftest
 ```
 
 The output is `cpp\build\p2p_peer.exe`. If PowerShell blocks a script under the current execution policy, run that script in a new PowerShell process with a process-only policy, for example `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1`.
