@@ -36,6 +36,14 @@ The output is `cpp\build\p2p_peer.exe`. If PowerShell blocks a script under the 
 
 ### Start four peers
 
+In each new PowerShell window, enter the C++ folder before running a peer command.
+
+```powershell
+Set-Location -LiteralPath (Join-Path $env:USERPROFILE 'p2p\cpp')
+```
+
+If you cloned elsewhere, use the full path to your checkout's `cpp` folder.
+
 Open four PowerShell terminals in the cloned repository's `cpp` folder. Start terminal 1 first, then run one of the remaining commands in each of the other terminals. Each local peer needs a different UDP port.
 
 | Terminal | Command |
