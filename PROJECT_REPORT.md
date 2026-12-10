@@ -54,4 +54,4 @@ The [debug evidence PDF](evidence/p2p_debug_outputs.pdf) preserves earlier termi
 
 On 29 November 2026, the LAN smoke test passed on three separate computers: the bootstrap and two joining peers completed bidirectional UDP/chat checks. This verifies real Wi-Fi/firewall paths for those three machines, but does not yet meet the assignment's at-least-four-peer LAN demonstration target; a fourth physical peer remains outstanding.
 
-Follow the [C++ walkthrough](cpp/README.md) for a repeatable demonstration. The separate-machine LAN test remains a required final check.
+Follow the [C++ walkthrough](cpp/Instructions%20to%20Use.md) for a repeatable demonstration. The separate-machine LAN test remains a required final check.

@@ -30,4 +30,4 @@ The executable's built-in self-test checks peer helpers and prints `Peer helper 
 
 ## Run on a LAN
 
-Run `ipconfig` on every computer and use its connected adapter's IPv4 address. Start the bootstrap first. The [four-computer LAN walkthrough](../cpp/README.md#automated-four-computer-lan-test) has one command per machine. If you copy the script and executable separately, pass `-Exe 'C:\path\to\p2p_peer.exe'`.
+Run `ipconfig` on every computer and use its connected adapter's IPv4 address. Start the bootstrap first. The [four-computer LAN walkthrough](../cpp/Instructions%20to%20Use.md#automated-four-computer-lan-test) has one command per machine. If you copy the script and executable separately, pass `-Exe 'C:\path\to\p2p_peer.exe'`.
