@@ -19,6 +19,90 @@ Each message is an IPv4 UDP datagram of up to 1,024 bytes, including a 20-byte h
 
 See the [wire protocol specification](protocol.md) for packet IDs, exact field layouts, payloads, and message sequences.
 
+## Packet and recovery flows
+
+### How an incoming packet is handled
+
+The receive loop reads a UDP datagram and sends it through the wire codec before any live handler sees it. The codec checks the header and datagram sizes, the advertised payload length, the checksum, and type-specific fields. The dispatcher then applies peer ID and endpoint checks where required by the packet type.
+
+```mermaid
+flowchart TD
+    A["Receive a UDP datagram"] --> B["Read the 20-byte header"]
+    B --> C{"Valid size, version, length, checksum, and payload?"}
+    C -->|No| D["Discard the datagram"]
+    C -->|Yes| E{"Packet purpose"}
+    E --> F["Membership: join, heartbeat, or leave"]
+    E --> G["Chat: deliver in order or process an ACK"]
+    E --> H["Catalog: update metadata or ownership"]
+    E --> I["Chunks: request, receive, or acknowledge data"]
+```
+
+The Internet checksum detects corruption in individual datagrams. SHA-256 verifies reconstructed chunks and files.
+
+### How peers join and keep membership current
+
+The bootstrap assigns the new peer an ID and supplies the current peer list. After joining, the peers exchange heartbeats directly. A peer that detects repeated membership-view mismatches can request a fresh snapshot.
+
+```mermaid
+sequenceDiagram
+    participant J as Joining peer
+    participant B as Bootstrap
+    participant P as Existing peer
+    J->>B: JOIN
+    B-->>J: JOIN_ACK with assigned ID and peer list
+    B->>P: NEW_PEER announcement
+    J->>P: HEARTBEAT with membership view
+    P-->>J: HEARTBEAT with membership view
+    opt Repeated view mismatch
+        J->>P: PEER_LIST_REQ
+        P-->>J: JOIN_ACK with current peer list
+    end
+```
+
+A graceful exit sends `LEAVE`. When a peer stops sending heartbeats, the remaining peers eventually expire its membership entry and can repair affected replicas.
+
+### How chat recovers when an ACK is lost
+
+Each recipient acknowledges the exact packet sequence. Incoming chat uses the session and message sequence to deliver messages in order and suppress duplicates. The sender retries the packet if its ACK does not arrive by the retry deadline.
+
+```mermaid
+sequenceDiagram
+    participant S as Sender
+    participant R as Recipient
+    S->>R: CHAT with session and sequence
+    Note over R: Display once when in order
+    R--xS: ACK lost
+    Note over S: Retry timer expires
+    S->>R: Retransmit the same CHAT
+    Note over R: Recognize the duplicate
+    R-->>S: Repeat the exact ACK
+    Note over S: Remove the acknowledged packet
+```
+
+Group chat repeats this exchange per recipient. Direct chat uses the same reliable exchange with one recipient.
+
+### How file downloads recover from a failed source
+
+The catalog tells the downloader which peers own a chunk and gives its expected digest. Chunk requests can cover a byte range. Selective ACKs report contiguous progress along with later received fragments so the source can resend gaps.
+
+```mermaid
+flowchart TD
+    A["Find owners and the expected chunk hash"] --> B["Request data from an available owner"]
+    B --> C["Receive fragments and send selective ACKs"]
+    C --> D{"Chunk complete?"}
+    D -->|No| E{"Still making progress?"}
+    E -->|Yes| C
+    E -->|No| F["Try another owner and resume at the first gap"]
+    F --> B
+    D -->|Yes| G{"Chunk SHA-256 matches?"}
+    G -->|No| H["Discard the chunk data and try another owner"]
+    H --> B
+    G -->|Yes| I["Stage the verified chunk"]
+    I --> J["After all chunks are ready, verify and save the file"]
+```
+
+Different chunks can download concurrently. Chunks with fewer available owners enter the queue first. If retries are exhausted or no owner can supply required data before the download deadline, the peer reports failure.
+
 ## Implementation and layout
 
 | File or folder | Responsibility |
