@@ -22,7 +22,7 @@ The build uses Winsock 2 for UDP, Windows BCrypt for SHA-256, and the C++17 stan
 | Check | Recorded result |
 | --- | --- |
 | Windows build and executable self-test | The build and peer helper checks passed. |
-| Protocol codec | All 19 packet types passed round-trip tests. Malformed datagrams were rejected, including bad checksums, invalid header fields, invalid UTF-8, and invalid chunk bounds. |
+| Protocol codec | All 19 packet types passed round-trip tests. All 14 malformed datagrams were rejected, including bad checksums, invalid header fields, invalid UTF-8, and invalid chunk bounds. |
 | Three-peer localhost smoke test | Peers discovered one another, exchanged chat, and verified a transferred file by SHA-256. |
 | Four-peer localhost fault test | Peers passed ordered chat and private-message delivery with packet loss, two-copy placement, catalog ACK retries, selective fragment retry, adaptive retry timing, BUSY handling, corrupt replica fallback, source-crash recovery, replica repair, and late joining. |
 | Manual four-peer localhost demo | Screenshots show all four peers joining, group and direct chat, a 22-chunk file in the catalog, and a verified download. |
@@ -31,7 +31,18 @@ The [tester guide](tester/README.md) lists the exact build and test commands. Th
 
 ## Performance and LAN status
 
-The project owner reported a successful four-computer C++ LAN test. The automated verification results above are from localhost runs. This report has no controlled C++ throughput or latency measurements.
+The project owner reported a successful four-computer C++ LAN test. The automated verification results above are from localhost runs.
+
+### Measured C++ localhost run
+
+The four-peer fault suite used a 1,310,893-byte file split into six chunks. Timings are elapsed wall-clock time from issuing the download command until the test confirmed the completed file's SHA-256. These figures come from one instrumented run on a single Windows machine.
+
+| Scenario | Verified bytes | Elapsed | Effective rate |
+| --- | ---: | ---: | ---: |
+| Download by the late-joining peer | 1,310,893 | 3.265 s | 0.383 MiB/s |
+| Download with an active source terminated mid-transfer | 1,310,893 | 6.271 s | 0.199 MiB/s |
+
+The rate divides verified bytes by elapsed time and includes retry and verification overhead. The four-computer LAN run establishes connectivity and operation as reported by the project owner. The table measures localhost only.
 
 ## Limitations
 
