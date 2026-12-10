@@ -210,6 +210,12 @@ Look for `C++ LAN FILE TEST PASSED` on all four computers. Omit `-CheckFiles` on
 - **Catalog and placement.** Indexing calculates the file's SHA-256 ID and splits the file into 256 KiB chunks. Peers announce file metadata, chunk hashes, and ownership. Placement assigns two owners per chunk and spreads multi-chunk files across peers. A late joiner receives the catalog and can take assigned chunks.
 - **Download and recovery.** A download can fetch different chunks from several owners concurrently. Chunks travel as small UDP fragments with selective ACKs. The downloader checks each chunk hash, can switch owners after loss of progress or corruption, and verifies the rebuilt file against its SHA-256 ID. Surviving peers can repair missing replicas when enough peers and a valid copy remain.
 
+### How a download changes sources
+
+The scheduler reuses local chunks that pass their hash check and queues missing chunks with fewer live owners first. Each fetch picks an available owner within that peer's concurrency limit. While a source is making progress, the fetch requests any missing data again when its retry timer expires.
+
+When a source stops making progress, the fetch can switch owners and request from the first gap, keeping fragments it already received. If the completed chunk fails its SHA-256 check, the fetch discards those fragments and tries another source. The peer verifies the assembled file before saving it to the requested path.
+
 ## Protocol version 2
 
 Each IPv4 UDP datagram carries one protocol packet. The maximum datagram payload is **1,024 bytes**, including the **20-byte** application header. Multibyte integers use network byte order (big-endian). The checksum is the 16-bit one's-complement Internet checksum over the complete packet with the checksum field zeroed during calculation.

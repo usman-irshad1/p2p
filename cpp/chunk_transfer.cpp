@@ -369,8 +369,31 @@ catalog::PeerIds fetch_candidates(const FileSharingState& state, const ChunkKey&
     return candidates;
 }
 
+using FetchCounts = map<PeerId, int>;
+
+void assign_fetch_source(const FileSharingState& state, const ChunkKey& chunk, Fetch& fetch,
+                         FetchCounts& active_fetches, Clock::time_point now) {
+    for (const auto owner : fetch_candidates(state, chunk)) {
+        if (!state.peers.count(owner) || fetch.tried.count(owner)) {
+            continue;
+        }
+        auto& active = active_fetches[owner];
+        if (active >= max_fetches_per_source) {
+            continue;
+        }
+
+        fetch.source = owner;
+        fetch.tried.insert(owner);
+        fetch.deadline = now + progress_timeout(state, owner);
+        fetch.resend = now;
+        ++active;
+        return;
+    }
+}
+
 void advance_chunk_fetches(FileSharingState& state, const Send& send, Clock::time_point now) {
-    map<PeerId, int> active_fetches_by_source;
+    // Count only sources with a live progress deadline before assigning new work.
+    FetchCounts active_fetches_by_source;
     for (auto& [chunk, fetch] : state.fetches) {
         if (fetch.source != 0 && now < fetch.deadline) {
             ++active_fetches_by_source[fetch.source];
@@ -383,18 +406,7 @@ void advance_chunk_fetches(FileSharingState& state, const Send& send, Clock::tim
         const auto& chunk = it->first;
         auto& fetch = it->second;
         if (fetch.source == 0) {
-            for (const auto owner : fetch_candidates(state, chunk)) {
-                if (!state.peers.count(owner) || active_fetches_by_source[owner] >= max_fetches_per_source ||
-                    fetch.tried.count(owner)) {
-                    continue;
-                }
-                fetch.source = owner;
-                fetch.tried.insert(owner);
-                fetch.deadline = now + progress_timeout(state, owner);
-                fetch.resend = now;
-                ++active_fetches_by_source[owner];
-                break;
-            }
+            assign_fetch_source(state, chunk, fetch, active_fetches_by_source, now);
         }
 
         if (fetch.source != 0) {
@@ -409,6 +421,7 @@ void advance_chunk_fetches(FileSharingState& state, const Send& send, Clock::tim
             ++it;
             continue;
         }
+        // Let another pass reconsider owners already tried in this pass.
         if (++fetch.passes < 3) {
             fetch.tried.clear();
             fetch.resend = now + 500ms;
@@ -486,13 +499,14 @@ void schedule_downloads(FileSharingState& state, Clock::time_point now) {
                 candidates.emplace_back(count, index);
             }
         }
+        // Start with the fewest live owners, using the chunk index to break ties.
         std::sort(candidates.begin(), candidates.end());
-        for (const auto& entry : candidates) {
+        for (const auto& [owner_count, index] : candidates) {
             if (state.fetches.size() >= max_fetches) {
                 break;
             }
-            if (state.fetches.try_emplace({id, entry.second}).second) {
-                diag::trace("P2P_TEST_CHUNK_WORKER_START:", hex(id), ":", entry.second, ":",
+            if (state.fetches.try_emplace({id, index}).second) {
+                diag::trace("P2P_TEST_CHUNK_WORKER_START:", hex(id), ":", index, ":",
                             trace_time(now));
             }
         }
