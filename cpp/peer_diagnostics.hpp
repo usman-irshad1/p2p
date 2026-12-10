@@ -30,19 +30,20 @@ inline bool drop_once(std::string_view name) {
     }
     auto requested = setting("P2P_TEST_DROP_ONCE");
     while (!requested.empty()) {
-        const auto end = requested.find(',');
-        const auto item = requested.substr(0, end);
-        const auto first = item.find_first_not_of(" \t");
-        if (first != std::string_view::npos &&
-            item.substr(first, item.find_last_not_of(" \t") - first + 1) == name) {
+        const auto comma = requested.find(',');
+        const auto item = requested.substr(0, comma);
+        const auto first_character = item.find_first_not_of(" \t");
+        const auto last_character = item.find_last_not_of(" \t");
+        if (first_character != std::string_view::npos &&
+            item.substr(first_character, last_character - first_character + 1) == name) {
             used_drops().insert(name); // All callers use static packet-name strings.
             std::cout << "P2P_TEST_DROPPED_ONCE:" << name << '\n';
             return true;
         }
-        if (end == std::string_view::npos) {
+        if (comma == std::string_view::npos) {
             break;
         }
-        requested.remove_prefix(end + 1);
+        requested.remove_prefix(comma + 1);
     }
     return false;
 }
