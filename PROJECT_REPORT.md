@@ -1,57 +1,41 @@
-# P2P UDP Group Communication and File Sharing
+# C++ P2P UDP Group Communication and File Sharing
 
 ## Summary
 
-This project implements a peer-to-peer group chat and distributed file-sharing application over UDP. Peers use a bootstrap peer only to join; after joining, they exchange membership, chat, catalog, and file-transfer messages directly. There is no central file store.
+The Windows C++17 peer supports group chat, direct messages, and distributed file sharing over IPv4 UDP. A bootstrap peer introduces new members. Peers then exchange membership, chat, catalog, and file-transfer messages directly, with file chunks stored across the group.
 
-## Design
+## Design and implementation
 
-- **Protocol:** Version 2 uses a 20-byte network-byte-order header, a maximum 1,024-byte datagram, typed messages, and a checksum. The complete packet layouts and flows are in [protocol.md](protocol.md).
-- **Membership:** A joining peer retries JOIN, receives a peer snapshot, and is announced to current members. Heartbeats detect silent peers; LEAVE handles graceful departure.
-- **Chat:** Each recipient has an ordered stream with a session ID, sequence numbers, ACKs, retries, and duplicate suppression. A drained stream rotates to a new session before 16-bit packet-sequence exhaustion.
-- **Files:** Files are identified by SHA-256, split into 256 KiB chunks, and placed on two peers per chunk while avoiding a full-file owner. Downloads use parallel chunk workers, alternate sources, per-chunk hash checks, and a final file hash check.
-- **Recovery:** Downloads retry or switch owners. After a peer leaves or times out, surviving owners attempt to restore a second replica. Late joiners fetch their assigned chunks.
+| Subsystem | C++ behavior |
+| --- | --- |
+| Protocol v2 | The codec parses typed packets with a 20-byte network-byte-order header, a 1,024-byte datagram limit, and a checksum. See the [wire specification](protocol.md). |
+| Membership | A joiner retries JOIN, receives its peer ID and a membership snapshot in JOIN_ACK, and discovers the group. Heartbeats detect silent peers. LEAVE announces graceful departure. |
+| Chat | One ordered stream per recipient uses session IDs, packet sequences, exact ACKs, and retries. Receivers suppress duplicates. The same exchange supports group and direct messages. |
+| File placement | Files use SHA-256 IDs and 256 KiB chunks. Eligible files are distributed with a target of two owners per chunk while avoiding a complete-file replica on one peer. |
+| Downloads | The scheduler can fetch chunks concurrently from multiple owners. Selective ACKs drive fragment retransmissions. The downloader checks each chunk digest and verifies the final file before saving it. |
+| Recovery | A transfer can switch owners after a stalled source or a corrupt chunk. Surviving peers can restore replicas when verified copies remain, and late joiners learn the catalog. |
 
-## Verification
+The build uses Winsock 2 for UDP, Windows BCrypt for SHA-256, and the C++17 standard library. The [project README](Readme.md) maps classes and source files to their responsibilities.
 
-On 29 November 2026, the test suite reported **20 unit tests passed** and the full localhost integration test passed. It exercised four initial peers and a fifth late joiner, two 2.5 MB files from each initial peer, 2-replica placement, multi-source download, corrupted-replica fallback, source crash during download, timeout removal, and re-replication.
+## C++ verification
 
-The integration run also deliberately dropped CHAT, CHAT ACK, JOIN, JOIN_ACK, HEARTBEAT, FILE_LIST_ACK, CHUNK_HASH_ACK, CHUNK_HAVE_ACK, CHUNK_REQUEST, CHUNK_ACK, and a CHUNK_DATA fragment. Retrying behavior passed. It exercised rapid concurrent joins with unique peer IDs, duplicate local peer-ID rejection, the JOIN_ACK 1,024-byte size boundary, simulated BUSY, and real upload-slot contention.
+| Check | Recorded result |
+| --- | --- |
+| Windows build and executable self-test | The build and peer helper checks passed. |
+| Protocol codec | All 19 packet types passed round-trip tests. Malformed datagrams were rejected, including bad checksums, invalid header fields, invalid UTF-8, and invalid chunk bounds. |
+| Three-peer localhost smoke test | Peers discovered one another, exchanged chat, and verified a transferred file by SHA-256. |
+| Four-peer localhost fault test | Peers passed ordered chat and private-message delivery with packet loss, two-copy placement, catalog ACK retries, selective fragment retry, adaptive retry timing, BUSY handling, corrupt replica fallback, source-crash recovery, replica repair, and late joining. |
+| Manual four-peer localhost demo | Screenshots show all four peers joining, group and direct chat, a 22-chunk file in the catalog, and a verified download. |
 
-Run locally with:
+The [tester guide](tester/README.md) lists the exact build and test commands. The [illustrated instructions](cpp/Instructions%20to%20Use.md) show the manual localhost and LAN walkthroughs.
 
-```powershell
-python -m unittest discover -s tests -v
-python protocol_design.py
-python integration_test.py
-```
+## Performance and LAN status
 
-The detailed console output and machine-readable latest-run measurements are generated by `python/integration_test.py`. [Three-run measurements](https://github.com/usman-irshad1/p2p/blob/3055f484539a6237b39e317f72d2890bdfc3b8a6/python/output/performance_runs.csv), their [SVG graph](https://github.com/usman-irshad1/p2p/blob/3055f484539a6237b39e317f72d2890bdfc3b8a6/python/output/performance_runs.svg), and [PNG graph](https://github.com/usman-irshad1/p2p/blob/3055f484539a6237b39e317f72d2890bdfc3b8a6/python/output/performance_runs.png) summarize localhost runs. These are demonstration measurements under injected packet loss and deliberate upload delay, not LAN benchmarks.
-
-## Performance summary
-
-Across the three localhost runs, mean values were:
-
-| Measurement | Mean | Observed range |
-|---|---:|---:|
-| Chat broadcast delivery | 1.105 s | 1.104–1.105 s |
-| 2.5 MB multi-source download | 1.540 s | 1.405–1.609 s |
-| Download throughput | 1.554 MiB/s | 1.481–1.697 MiB/s |
-| Corrupt-replica fallback | 1.388 s | 1.320–1.521 s |
-| Source-crash download recovery | 9.866 s | 8.386–12.555 s |
+The project owner reported a successful four-computer C++ LAN test. The automated verification results above are from localhost runs. This report has no controlled C++ throughput or latency measurements.
 
 ## Limitations
 
-- A four-computer LAN/firewall run has not been performed. Localhost processes do not prove that separate machines can reach each other through Wi-Fi/firewalls.
-- Simultaneous joins were exercised by starting joiners close together, not by forcing two bootstrap handlers to allocate the same ID at precisely the same instant. A duplicate-ID insertion is rejected locally.
-- Peer-list overflow was checked at the datagram boundary; groups larger than five peers were not exercised end to end. JOIN_ACK is capped at 125 IPv4 peer records per datagram.
-- Safe deletion of surplus replicas, durable peer/catalog state, encryption, authentication, and NAT traversal are not implemented.
-- The measurements are from three localhost runs of one test workload. They are not statistically representative network benchmarks.
-
-## Evidence and demo
-
-The [debug evidence PDF](evidence/p2p_debug_outputs.pdf) preserves earlier terminal screenshots and adds the 29 November three-computer LAN smoke-test output on page 38. The screenshot also retains the earlier failed attempt as troubleshooting history; the later attempt passed with two other peers.
-
-On 29 November 2026, the LAN smoke test passed on three separate computers: the bootstrap and two joining peers completed bidirectional UDP/chat checks. This verifies real Wi-Fi/firewall paths for those three machines, but does not yet meet the assignment's at-least-four-peer LAN demonstration target; a fourth physical peer remains outstanding.
-
-Follow the [C++ walkthrough](cpp/Instructions%20to%20Use.md) for a repeatable demonstration. The separate-machine LAN test remains a required final check.
+- The C++ implementation targets Windows and uses IPv4 UDP. The manual LAN test requires the participating addresses and UDP ports to be reachable.
+- JOIN_ACK fits in a single datagram and can carry at most 125 IPv4 peer records.
+- Peer and catalog state are kept in memory. Authentication, encryption, and NAT traversal are outside the current implementation.
+- Replica repair requires a surviving verified copy. The four-peer localhost fault tests cover selected failures and packet-loss scenarios.
