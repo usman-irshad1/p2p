@@ -2,7 +2,8 @@
 
 A Windows C++17 peer application for discovering peers, exchanging reliable chat, and sharing files across multiple computers. Peers use a bootstrap address to discover the group, then send chat and file data directly to one another.
 
-**To build and run the application, follow the [illustrated Instructions to Use](cpp/Instructions%20to%20Use.md).** It covers localhost and LAN setup, chat, file sharing, and download verification.
+- [Instructions to Run](cpp/Instructions%20to%20Use.md) — build the peer and follow the illustrated localhost and LAN walkthroughs.
+- [C++ Project Report](PROJECT_REPORT.md) — read the design, verification results, and measured download and failover timings.
 
 ## Protocol version 2
 
