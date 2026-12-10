@@ -13,6 +13,8 @@ using namespace std;
 namespace {
 
 constexpr size_t max_payload_size = max_datagram_size - header_size;
+constexpr size_t peer_record_size = 8; // ID, IPv4 address, port.
+constexpr size_t file_record_prefix_size = 46; // Digest, file size, chunk size, name length.
 
 void require(bool valid, const char* message) {
     if (!valid) {
@@ -209,7 +211,7 @@ Payload read_payload(PacketType type, PacketReader& in) {
         return Heartbeat{in.number<uint16_t>(), in.number<uint32_t>()};
     case PacketType::join_ack: {
         const auto count = in.number<uint16_t>();
-        require(in.remaining() == 8u * count, "JOIN_ACK length disagrees with peer count");
+        require(in.remaining() == peer_record_size * count, "JOIN_ACK length disagrees with peer count");
         PeerList peers;
         peers.reserve(count);
         for (unsigned i = 0; i < count; ++i) {
@@ -226,7 +228,7 @@ Payload read_payload(PacketType type, PacketReader& in) {
     }
     case PacketType::file_list: {
         const auto count = in.number<uint16_t>();
-        require(count <= in.remaining() / 46, "FILE_LIST has incomplete records");
+        require(count <= in.remaining() / file_record_prefix_size, "FILE_LIST has incomplete records");
         FileList files;
         files.reserve(count);
         for (unsigned i = 0; i < count; ++i) {
@@ -326,7 +328,7 @@ Bytes encode_payload(PacketType type, const Payload& payload) {
     }
     case PacketType::join_ack: {
         const auto& peers = payload_as<PeerList>(payload);
-        require(peers.size() <= (max_payload_size - 2) / 8, "Too many JOIN_ACK peers");
+        require(peers.size() <= (max_payload_size - 2) / peer_record_size, "Too many JOIN_ACK peers");
         write_number(out, peers.size(), 2);
         for (const auto& peer : peers) {
             write_peer(out, peer);
@@ -345,13 +347,13 @@ Bytes encode_payload(PacketType type, const Payload& payload) {
     }
     case PacketType::file_list: {
         const auto& files = payload_as<FileList>(payload);
-        constexpr size_t record_size = 46;
-        require(files.size() <= (max_payload_size - 2) / record_size, "Too many FILE_LIST records");
+
+        require(files.size() <= (max_payload_size - 2) / file_record_prefix_size, "Too many FILE_LIST records");
         write_number(out, files.size(), 2);
         for (const auto& file : files) {
             require(file.chunk_size != 0, "FILE_LIST chunk size must be positive");
             const auto available = max_payload_size - out.size();
-            require(available >= record_size && file.filename.size() <= available - record_size,
+            require(available >= file_record_prefix_size && file.filename.size() <= available - file_record_prefix_size,
                     "FILE_LIST exceeds the datagram limit");
             require(valid_utf8(file.filename), "Invalid filename UTF-8");
             out.insert(out.end(), file.file_id.begin(), file.file_id.end());
