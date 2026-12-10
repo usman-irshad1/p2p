@@ -274,18 +274,6 @@ Start the four localhost peers from the quick start. Use a fresh storage directo
 | Late join | With the file already shared, start a fifth peer on port 5004 using the original bootstrap address. Run `/files` and download from the new peer. | The new peer discovers the existing catalog and retrieves a verified copy. |
 | Graceful exit and crash | Exit one peer normally. In a separate run, terminate a peer serving chunks during a download. | The group removes the departed peer. The download can switch sources when a valid replica remains. Use the automated fault scenario to reliably time the crash. |
 
-### Mixed Python and C++ interoperability
-
-On Windows, build the C++ executable first and run the following commands from the repository's `python` folder in separate PowerShell terminals. The Python helper starts Python by default and starts C++ when passed `-CppExe`. Use a different name and port for each terminal.
-
-```powershell
-.\run_lan_test.ps1 -Role bootstrap -Name py1 -IP 127.0.0.1 -Port 5100 -ExpectedPeers 3 -TestId mixed -CheckFiles
-.\run_lan_test.ps1 -Role peer -Name cpp1 -IP 127.0.0.1 -Port 5101 -Bootstrap 127.0.0.1:5100 -ExpectedPeers 3 -TestId mixed -CheckFiles -CppExe ..\cpp\build\p2p_peer.exe
-.\run_lan_test.ps1 -Role peer -Name py2 -IP 127.0.0.1 -Port 5102 -Bootstrap 127.0.0.1:5100 -ExpectedPeers 3 -TestId mixed -CheckFiles
-```
-
-Each participant checks group chat and the bootstrap's generated file. To exercise file sharing in the opposite direction, add `-CppExe ..\cpp\build\p2p_peer.exe` to the bootstrap command and start the joiner named `cpp1` in Python by removing that argument.
-
 ## Source layout
 
 | Source | Responsibility |

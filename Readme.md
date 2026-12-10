@@ -1,6 +1,7 @@
 # P2P UDP group chat and file sharing
 
-- [Python project](python/Readme.md) · Python peer, regression tests, and LAN launcher
-- [C++ project](cpp/README.md) · Windows C++17 peer and build commands
+The Windows C++17 peer supports group chat and replicated file sharing over UDP. See the [C++ guide](cpp/README.md) for build instructions and localhost and LAN testing.
 
-Both implementations use [protocol version 2](protocol.md) and can join the same group. See the [project report](PROJECT_REPORT.md) and [debugging evidence](evidence/p2p_debug_outputs.pdf) for recorded runs.
+- [Protocol version 2](protocol.md)
+- [Project report](PROJECT_REPORT.md)
+- [Debugging evidence](evidence/p2p_debug_outputs.pdf)
