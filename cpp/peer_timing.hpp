@@ -22,10 +22,12 @@ inline void observe(Rtt& timing, Seconds sample) {
     if (sample.count() <= 0) {
         return;
     }
+    // Seed both estimates from the first usable round-trip sample.
     if (timing.smoothed.count() == 0) {
         timing.smoothed = sample;
         timing.variation = sample / 2;
     } else {
+        // Measure against the previous estimate before updating the smoothed RTT.
         const Seconds deviation{std::abs((timing.smoothed - sample).count())};
         timing.variation = 0.75 * timing.variation + 0.25 * deviation;
         timing.smoothed = 0.875 * timing.smoothed + 0.125 * sample;
