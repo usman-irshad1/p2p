@@ -24,7 +24,7 @@ param(
     [ValidateRange(15, 3600)]
     [int]$Timeout = 120,
 
-    [string]$Exe = (Join-Path $PSScriptRoot 'build/p2p_peer.exe'),
+    [string]$Exe = (Join-Path $PSScriptRoot '../cpp/build/p2p_peer.exe'),
 
     [switch]$CheckFiles
 )

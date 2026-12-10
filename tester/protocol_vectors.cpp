@@ -1,4 +1,4 @@
-#include "../protocol_design.hpp"
+#include "../cpp/protocol_design.hpp"
 
 #include <exception>
 #include <iostream>

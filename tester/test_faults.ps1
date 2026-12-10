@@ -1,4 +1,4 @@
-param([string]$Exe = (Join-Path $PSScriptRoot 'build/p2p_peer.exe'))
+param([string]$Exe = (Join-Path $PSScriptRoot '../cpp/build/p2p_peer.exe'))
 
 $ErrorActionPreference = 'Stop'
 $exePath = (Resolve-Path -LiteralPath $Exe).Path

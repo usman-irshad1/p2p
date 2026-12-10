@@ -346,7 +346,7 @@ Limitations: initial placement runs when `/index` is issued and needs three know
 - [x] Document current JOIN, CHAT, file-transfer, LEAVE, and HEARTBEAT flows.
 - [x] Add encoders and parsers for the packet types currently used by chat and file transfer, including ranged CHUNK_REQUEST and PEER_LIST_REQ.
 - [x] Validate packet length and checksum before the live handlers accept a packet.
-- [x] Add [C++ round-trip vectors and malformed-packet checks](cpp/tests/protocol_vectors.cpp) for the version 2 codec.
+- [x] Add [C++ round-trip vectors and malformed-packet checks](tester/protocol_vectors.cpp) for the version 2 codec.
 - [x] Run file placement/download with four peers, multiple sources, and a stopped chunk source; record the integration output and repeat from `python integration_test.py`.
 - [x] Simulate selected CHAT, JOIN, HEARTBEAT, CHUNK_REQUEST, CHUNK_ACK, catalog-ACK, and CHUNK_DATA loss plus corrupt-chunk fallback; record the integration results.
 - [ ] Test a real multi-machine LAN and substantially larger live groups.
@@ -354,7 +354,7 @@ Limitations: initial placement runs when `/index` is issued and needs three know
 Run the codec tests from the repository's `cpp` folder after building. Use the same C++17 compiler path as in the C++ quick start.
 
 ```powershell
-& $compiler -std=c++17 -Wall -Wextra -Wpedantic -Werror .\tests\protocol_vectors.cpp .\protocol_design.cpp -o .\build\protocol_vectors.exe
+& $compiler -std=c++17 -Wall -Wextra -Wpedantic -Werror ..\tester\protocol_vectors.cpp .\protocol_design.cpp -o .\build\protocol_vectors.exe
 if ($LASTEXITCODE -eq 0) { .\build\protocol_vectors.exe }
 ```
 

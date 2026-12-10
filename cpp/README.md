@@ -189,16 +189,16 @@ After building, run one command per computer from its `cpp` folder. Start comput
 
 ```powershell
 # Computer 1
-.\run_lan_test.ps1 -Role bootstrap -Name peer1 -IP 192.168.1.10 -Port 5000 -ExpectedPeers 4 -TestId cpp-lan -CheckFiles
+..\tester\run_lan_test.ps1 -Role bootstrap -Name peer1 -IP 192.168.1.10 -Port 5000 -ExpectedPeers 4 -TestId cpp-lan -CheckFiles
 
 # Computer 2
-.\run_lan_test.ps1 -Role peer -Name peer2 -IP 192.168.1.11 -Port 5000 -Bootstrap 192.168.1.10:5000 -ExpectedPeers 4 -TestId cpp-lan -CheckFiles
+..\tester\run_lan_test.ps1 -Role peer -Name peer2 -IP 192.168.1.11 -Port 5000 -Bootstrap 192.168.1.10:5000 -ExpectedPeers 4 -TestId cpp-lan -CheckFiles
 
 # Computer 3
-.\run_lan_test.ps1 -Role peer -Name peer3 -IP 192.168.1.12 -Port 5000 -Bootstrap 192.168.1.10:5000 -ExpectedPeers 4 -TestId cpp-lan -CheckFiles
+..\tester\run_lan_test.ps1 -Role peer -Name peer3 -IP 192.168.1.12 -Port 5000 -Bootstrap 192.168.1.10:5000 -ExpectedPeers 4 -TestId cpp-lan -CheckFiles
 
 # Computer 4
-.\run_lan_test.ps1 -Role peer -Name peer4 -IP 192.168.1.13 -Port 5000 -Bootstrap 192.168.1.10:5000 -ExpectedPeers 4 -TestId cpp-lan -CheckFiles
+..\tester\run_lan_test.ps1 -Role peer -Name peer4 -IP 192.168.1.13 -Port 5000 -Bootstrap 192.168.1.10:5000 -ExpectedPeers 4 -TestId cpp-lan -CheckFiles
 ```
 
 Look for `C++ LAN FILE TEST PASSED` on all four computers. Omit `-CheckFiles` on all four for a chat-only run.
@@ -246,12 +246,14 @@ See the [full protocol specification](../protocol.md) for exact payload layouts 
 
 ## Verification
 
+See the [tester guide](../tester/README.md) for coverage and run commands.
+
 Run these from `cpp` after building.
 
 ```powershell
 .\build\p2p_peer.exe --selftest
-.\test_local.ps1
-.\test_faults.ps1
+..\tester\test_local.ps1
+..\tester\test_faults.ps1
 ```
 
 | Check | Coverage |

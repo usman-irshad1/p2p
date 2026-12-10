@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 $launcher = Join-Path $PSScriptRoot 'run_lan_test.ps1'
-$build = Join-Path $PSScriptRoot 'build'
+$build = Join-Path $PSScriptRoot '../cpp/build'
 if (-not (Test-Path -LiteralPath (Join-Path $build 'p2p_peer.exe') -PathType Leaf)) {
     throw 'Run build.ps1 before the local test'
 }
