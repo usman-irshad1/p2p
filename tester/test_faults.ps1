@@ -247,7 +247,8 @@ try {
     Write-Host 'PASS: a download finished with the correct SHA-256 after an active source crashed.'
     Wait-Condition $survivors { Test-Placement $survivors $digest } 40 'Repair did not restore two copies'
     Write-Host 'PASS: the C++ survivors restored two copies per chunk after a crash.'
-    $late = Start-Node $ports[4] $ports[0]
+    $entryPeer = $survivors | Where-Object { $_.Port -ne $ports[0] } | Select-Object -First 1
+    $late = Start-Node $ports[4] $entryPeer.Port
     $nodes += $late
     Wait-Condition (@($survivors) + @($late)) {
         $late.Lines -match '^Received FILE_LIST .*: 1 file record'
@@ -258,7 +259,7 @@ try {
         $late.Lines -match '^Downloaded and verified file:'
     } 40 'Late peer did not finish downloading'
     if ((Get-FileHash -LiteralPath $download).Hash -ine $digest) { throw 'Downloaded SHA-256 differs' }
-    Write-Host 'PASS: a late C++ peer joined, received the catalog, and downloaded the verified file.'
+    Write-Host 'PASS: a late C++ peer joined through a regular peer, received the catalog, and downloaded the verified file.'
     Write-Host "C++ FAULT TESTS PASSED. Test data: $root"
 } finally {
     foreach ($node in $nodes) {

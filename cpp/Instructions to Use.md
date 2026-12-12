@@ -49,6 +49,16 @@ Start the bootstrap in terminal 1. Run one join command in each remaining termin
 
 ![Bootstrap starts on port 5000 and discovers the three joiners](images/bootstrap-chat.png)
 
+### Join through any running peer
+
+If you know the IPv4 address and UDP port of any peer that has already joined the group, use that peer as your entry point. For example, enter this from the C++ folder to join via the peer on port 5001.
+
+```powershell
+.\build\p2p_peer.exe 5004 127.0.0.1:5001
+```
+
+For a LAN group, replace `127.0.0.1:5001` with the reachable address and UDP port of the peer you know. If you need to set your advertised address, append `--ip YOUR_LOCAL_IPV4`. The contacted peer sends the peer list so you can communicate with the rest of the group. To join a different group from the same computer, start a separate instance on a free local port or quit the existing instance first.
+
 ### Send a group message
 
 In the running peer on port 5003, type the message and press Enter.

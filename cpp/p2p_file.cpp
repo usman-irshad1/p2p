@@ -184,7 +184,7 @@ private:
 
 struct Options {
     uint16_t port = 0;
-    string bootstrap;
+    string join_peer;
     string ip;
     bool selftest = false;
 };
@@ -218,15 +218,15 @@ Options parse_options(int argc, char** argv) {
             if (options.ip.empty()) {
                 throw invalid_argument("--ip requires an IPv4 address");
             }
-        } else if (argument.find(':') != string::npos && options.bootstrap.empty()) {
-            options.bootstrap = argument;
+        } else if (argument.find(':') != string::npos && options.join_peer.empty()) {
+            options.join_peer = argument;
         } else if (options.port == 0 && !argument.empty() && argument.front() != '-') {
             options.port = parse_port(argument);
         } else {
             throw invalid_argument(usage);
         }
     }
-    if (options.port == 0 && (!options.selftest || !options.bootstrap.empty() || !options.ip.empty())) {
+    if (options.port == 0 && (!options.selftest || !options.join_peer.empty() || !options.ip.empty())) {
         throw invalid_argument(usage);
     }
     return options;
@@ -240,7 +240,7 @@ sockaddr_in make_address(uint32_t ipv4, uint16_t port) {
     return address;
 }
 
-sockaddr_in resolve_bootstrap(const string& endpoint) {
+sockaddr_in resolve_join_peer(const string& endpoint) {
     const auto split = endpoint.rfind(':');
     const auto host = endpoint.substr(0, split);
     const auto port = parse_port(string_view(endpoint).substr(split + 1));
@@ -249,7 +249,7 @@ sockaddr_in resolve_bootstrap(const string& endpoint) {
     hints.ai_socktype = SOCK_DGRAM;
     addrinfo* results = nullptr;
     if (host.empty() || getaddrinfo(host.c_str(), nullptr, &hints, &results) != 0) {
-        throw invalid_argument("Could not resolve bootstrap IPv4 address");
+        throw invalid_argument("Could not resolve join peer IPv4 address");
     }
     auto address = *reinterpret_cast<const sockaddr_in*>(results->ai_addr);
     freeaddrinfo(results);
@@ -257,15 +257,15 @@ sockaddr_in resolve_bootstrap(const string& endpoint) {
     return address;
 }
 
-sockaddr_in advertise_address(const Options& options, const sockaddr_in& bootstrap) {
+sockaddr_in advertise_address(const Options& options, const sockaddr_in& join_endpoint) {
     auto address = make_address(INADDR_LOOPBACK, options.port);
     if (!options.ip.empty()) {
         if (inet_pton(AF_INET, options.ip.c_str(), &address.sin_addr) != 1) {
             throw invalid_argument("--ip requires an IPv4 address");
         }
-    } else if (bootstrap.sin_family == AF_INET) {
+    } else if (join_endpoint.sin_family == AF_INET) {
         const UdpSocket probe;
-        if (connect(probe.get(), reinterpret_cast<const sockaddr*>(&bootstrap), sizeof(bootstrap)) == 0) {
+        if (connect(probe.get(), reinterpret_cast<const sockaddr*>(&join_endpoint), sizeof(join_endpoint)) == 0) {
             sockaddr_in route{};
             int length = sizeof(route);
             if (getsockname(probe.get(), reinterpret_cast<sockaddr*>(&route), &length) == 0) {
@@ -630,11 +630,11 @@ void handle_heartbeat(Membership& state, PeerId sender, const sockaddr_in& addre
 }
 
 void handle_packet(Membership& state, const wire::Datagram& packet, const sockaddr_in& address,
-                   const sockaddr_in& bootstrap, Clock::time_point now) {
+                   const sockaddr_in& join_endpoint, Clock::time_point now) {
     const auto& header = packet.header;
     if (state.id == 0) {
         if (header.type == PacketType::join_ack && header.source_id <= max_peer_id &&
-            header.source_id != header.destination_id && same_address(address, bootstrap)) {
+            header.source_id != header.destination_id && same_address(address, join_endpoint)) {
             state.id = header.destination_id;
             state.file_sharing.set_local_id(state.id);
             diag::trace("P2P_TEST_ASSIGNED_ID:", state.id);
@@ -697,7 +697,7 @@ void handle_packet(Membership& state, const wire::Datagram& packet, const sockad
     }
 }
 
-void poll_peer_socket(Membership& state, const sockaddr_in& bootstrap) {
+void poll_peer_socket(Membership& state, const sockaddr_in& join_endpoint) {
     fd_set readers;
     FD_ZERO(&readers);
     FD_SET(state.socket, &readers);
@@ -724,7 +724,7 @@ void poll_peer_socket(Membership& state, const sockaddr_in& bootstrap) {
     }
     bytes.resize(static_cast<size_t>(length));
     try {
-        handle_packet(state, wire::check_datagram(bytes), sender, bootstrap, Clock::now());
+        handle_packet(state, wire::check_datagram(bytes), sender, join_endpoint, Clock::now());
     } catch (const invalid_argument&) {
         // A malformed UDP datagram does not change membership.
     } catch (const fs::filesystem_error& error) {
@@ -820,7 +820,7 @@ void run_selftest() {
 
 void run(const Options& options) {
     const Winsock winsock;
-    const auto bootstrap = options.bootstrap.empty() ? sockaddr_in{} : resolve_bootstrap(options.bootstrap);
+    const auto join_endpoint = options.join_peer.empty() ? sockaddr_in{} : resolve_join_peer(options.join_peer);
     const UdpSocket udp;
     const auto local = make_address(INADDR_ANY, options.port);
     if (::bind(udp.get(), reinterpret_cast<const sockaddr*>(&local), sizeof(local)) == SOCKET_ERROR) {
@@ -831,8 +831,8 @@ void run(const Options& options) {
                reinterpret_cast<const char*>(&receive_buffer), sizeof(receive_buffer));
     const auto* storage_root = _wgetenv(L"P2P_STORE_DIR");
     const auto storage = fs::path(storage_root ? storage_root : L"peer_chunks") / std::to_string(options.port);
-    Membership state{udp.get(), advertise_address(options, bootstrap), 0, {}, {}, files::FileSharing{storage}};
-    if (options.bootstrap.empty()) {
+    Membership state{udp.get(), advertise_address(options, join_endpoint), 0, {}, {}, files::FileSharing{storage}};
+    if (options.join_peer.empty()) {
         state.id = assign_id(state);
         state.file_sharing.set_local_id(state.id);
         diag::trace("P2P_TEST_ASSIGNED_ID:", state.id);
@@ -853,9 +853,9 @@ void run(const Options& options) {
         }
         if (state.id == 0 && now >= next_join) {
             if (attempts == join_attempts) {
-                throw runtime_error("No JOIN_ACK from " + options.bootstrap);
+                throw runtime_error("No JOIN_ACK from " + options.join_peer);
             }
-            send_packet(state, PacketType::join, 0, bootstrap);
+            send_packet(state, PacketType::join, 0, join_endpoint);
             ++attempts;
             next_join = now + join_interval;
         }
@@ -869,7 +869,7 @@ void run(const Options& options) {
         } catch (const fs::filesystem_error& error) {
             cerr << "File operation failed: " << error.what() << '\n';
         }
-        poll_peer_socket(state, bootstrap);
+        poll_peer_socket(state, join_endpoint);
     }
     for (const auto& [id, peer] : state.peers) {
         send_packet(state, PacketType::leave, id, peer.address);
