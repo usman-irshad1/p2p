@@ -102,6 +102,22 @@ Replace `PEER_ID` with the recipient's current ID from the list.
 
 Direct messages travel as plaintext over UDP. Enter `/quit` when you want a peer to leave and close.
 
+### Send messages to a named group
+
+Run these commands inside the peer terminal. Use `/peers` to find the current IDs and replace `PEER_ID_1` and `PEER_ID_2` with real numbers.
+
+```text
+/group create lab-team
+/group add lab-team PEER_ID_1
+/group add lab-team PEER_ID_2
+/groups
+/g lab-team Are we ready to test?
+/group remove lab-team PEER_ID_1
+/group delete lab-team
+```
+
+The selected peers see `[lab-team] Are we ready to test?`. Groups are recipient lists managed by the sender and kept in memory for the current session. Recipients can make their own lists to reply to the same peers. Departed peers are removed from the lists. Group messages use regular reliable chat packets and travel as plaintext.
+
 ## Share and verify a file
 
 ### Check the starting catalog

@@ -1,9 +1,11 @@
 # P2P UDP group chat and file sharing
 
-A Windows C++17 peer application for discovering peers, exchanging reliable chat, and sharing files across multiple computers. Peers use a bootstrap address to discover the group, then send chat and file data directly to one another.
+A Windows C++17 peer application for discovering peers, exchanging reliable group and direct chat, and sharing files across multiple computers. New peers can join through any active member whose reachable IPv4 address and UDP port they know. The contacted peer provides the membership list, and peers send chat and file data directly to one another. See [Join through any running peer](cpp/Instructions%20to%20Use.md#join-through-any-running-peer) for the command.
 
 - [Instructions to Run](cpp/Instructions%20to%20Use.md) — build the peer and follow the illustrated localhost and LAN walkthroughs.
 - [C++ Project Report](PROJECT_REPORT.md) — read the design, verification results, and measured download and failover timings.
+
+Named chat groups let a sender reuse a selected list of peers. See [Send messages to a named group](cpp/Instructions%20to%20Use.md#send-messages-to-a-named-group) for the commands.
 
 ## Protocol version 2
 
@@ -11,7 +13,7 @@ Each message is an IPv4 UDP datagram of up to 1,024 bytes, including a 20-byte h
 
 | Operation | Packets | How it works |
 | --- | --- | --- |
-| Join and discover | `JOIN`, `JOIN_ACK`, `NEW_PEER` | A new peer contacts the bootstrap, receives an ID and a membership snapshot, and becomes known to the group. |
+| Join and discover | `JOIN`, `JOIN_ACK`, `NEW_PEER` | A new peer contacts any active member, receives an ID and a membership snapshot, and becomes known to the group. |
 | Maintain membership | `HEARTBEAT`, `PEER_LIST_REQ`, `LEAVE` | Heartbeats report liveness and the current membership view. A peer can request a fresh snapshot. Graceful exits send LEAVE, and silent peers expire. |
 | Group and direct chat | `CHAT`, `ACK` | The sender tracks each recipient separately. Exact acknowledgments drive retries. Session and message sequences let recipients deliver messages in order and ignore duplicates. |
 | Advertise files and replicas | `FILE_LIST`, `CHUNK_HASH`, `CHUNK_HAVE` and their ACKs | Peers exchange file metadata, expected chunk digests, and the IDs of peers storing each chunk. Missing acknowledgments trigger retries. |
@@ -42,12 +44,12 @@ The Internet checksum detects corruption in individual datagrams. SHA-256 verifi
 
 ### How peers join and keep membership current
 
-The bootstrap assigns the new peer an ID and supplies the current peer list. After joining, the peers exchange heartbeats directly. A peer that detects repeated membership-view mismatches can request a fresh snapshot.
+The contacted peer assigns the new peer an ID and supplies the current peer list. After joining, the peers exchange heartbeats directly. A peer that detects repeated membership-view mismatches can request a fresh snapshot.
 
 ```mermaid
 sequenceDiagram
     participant J as Joining peer
-    participant B as Bootstrap
+    participant B as Contacted peer
     participant P as Existing peer
     J->>B: JOIN
     B-->>J: JOIN_ACK with assigned ID and peer list
