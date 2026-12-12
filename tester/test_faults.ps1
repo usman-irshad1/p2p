@@ -136,6 +136,39 @@ try {
         throw 'Private chat must be displayed exactly once and only by its recipient'
     }
     Write-Host 'PASS: only the chosen peer received the private message, even after a dropped ACK.'
+    $groupRecipient = ($nodes[1].Lines | Where-Object {
+        $_ -match '^P2P_TEST_ASSIGNED_ID:\d+$'
+    } | Select-Object -First 1).Split(':')[-1]
+    Send-Node $nodes[0] '/group create lab'
+    Send-Node $nodes[0] "/group add lab $groupRecipient"
+    Send-Node $nodes[0] "/group add lab $privateRecipient"
+    Send-Node $nodes[0] '/groups'
+    Send-Node $nodes[0] '/g lab group-first'
+    Send-Node $nodes[0] '/g lab group-second'
+    Send-Node $nodes[0] "/group remove lab $groupRecipient"
+    Send-Node $nodes[0] '/g lab group-after-removal'
+    Send-Node $nodes[0] '/group delete lab'
+    Send-Node $nodes[0] '/groups'
+    Send-Node $nodes[0] 'group-test-barrier'
+    Wait-Condition $nodes {
+        @($nodes | Select-Object -Skip 1 | Where-Object {
+            $_.Lines -match '\): group-test-barrier$'
+        }).Count -eq 3
+    } 15 'Group test did not complete'
+    $groupPattern = '\): \[lab\] group-(first|second|after-removal)$'
+    $firstMember = @($nodes[1].Lines -match $groupPattern)
+    $secondMember = @($nodes[2].Lines -match $groupPattern)
+    if ($firstMember.Count -ne 2 -or $firstMember[0] -notlike '*group-first' -or
+        $firstMember[1] -notlike '*group-second' -or $secondMember.Count -ne 3 -or
+        $secondMember[0] -notlike '*group-first' -or $secondMember[1] -notlike '*group-second' -or
+        $secondMember[2] -notlike '*group-after-removal' -or ($nodes[3].Lines -match $groupPattern)) {
+        throw 'Group chat delivery, order, or isolation was incorrect'
+    }
+    if (!($nodes[0].Lines -match '^Group lab: \d+ \d+$') -or
+        !$nodes[0].Lines.Contains('No chat groups.')) {
+        throw 'Group listing or deletion was incorrect'
+    }
+    Write-Host 'PASS: named group messages arrived in order only at the selected recipients.'
     foreach ($kind in @('JOIN', 'JOIN_ACK', 'HEARTBEAT')) {
         Wait-Condition $nodes { Test-Trace $nodes "^P2P_TEST_RETRANSMIT:$kind$" } 8 "Missing recovery after dropped $kind"
     }
