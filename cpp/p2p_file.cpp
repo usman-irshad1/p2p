@@ -160,6 +160,7 @@ struct Membership {
     // Keep receive history across a timeout. The remote sender may keep its session.
     map<PeerId, IncomingChat> incoming_chat;
     files::FileSharing file_sharing;
+    map<string, set<PeerId>> chat_groups{};
     std::mt19937 rng{std::random_device{}()};
 };
 
@@ -417,6 +418,107 @@ void queue_private_message(Membership& state, string_view command) {
     peer->second.chat.enqueue(std::move(text));
 }
 
+void forget_group_recipient(Membership& state, PeerId id) {
+    for (auto& [name, recipients] : state.chat_groups) {
+        recipients.erase(id);
+    }
+}
+
+string_view next_command_word(string_view& input) {
+    const auto start = input.find_first_not_of(" \t");
+    if (start == string_view::npos) {
+        input = {};
+        return {};
+    }
+    input.remove_prefix(start);
+    const auto end = input.find_first_of(" \t");
+    const auto word = input.substr(0, end);
+    input.remove_prefix(word.size());
+    return word;
+}
+
+void edit_chat_group(Membership& state, string_view input) {
+    constexpr auto usage = "Usage: /group create NAME | /group add NAME PEER_ID | "
+                           "/group remove NAME PEER_ID | /group delete NAME";
+    const auto action = next_command_word(input);
+    const string name(next_command_word(input));
+    const auto member = next_command_word(input);
+    if (name.empty() || name.size() > 32 ||
+        name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") != string::npos ||
+        !next_command_word(input).empty()) {
+        throw invalid_argument(usage);
+    }
+    if (action == "create" && member.empty()) {
+        if (!state.chat_groups.try_emplace(name).second) {
+            throw invalid_argument("Group already exists: " + name);
+        }
+        cout << "Created group " << name << '\n';
+        return;
+    }
+    const auto group = state.chat_groups.find(name);
+    if (group == state.chat_groups.end()) {
+        throw invalid_argument("Unknown group: " + name);
+    }
+    if (action == "delete" && member.empty()) {
+        state.chat_groups.erase(group);
+        cout << "Deleted group " << name << '\n';
+        return;
+    }
+    if (member.empty() || (action != "add" && action != "remove")) {
+        throw invalid_argument(usage);
+    }
+    PeerId id = 0;
+    const auto end = member.data() + member.size();
+    const auto parsed = std::from_chars(member.data(), end, id);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || id == 0 || id > max_peer_id) {
+        throw invalid_argument("Peer ID must be between 1 and 65534");
+    }
+    if (action == "add") {
+        if (!state.peers.count(id)) {
+            throw invalid_argument("Peer is not active. Use /peers to list recipients.");
+        }
+        group->second.insert(id);
+        cout << "Added peer " << id << " to group " << name << '\n';
+    } else {
+        group->second.erase(id);
+        cout << "Removed peer " << id << " from group " << name << '\n';
+    }
+}
+
+void print_chat_groups(const Membership& state) {
+    if (state.chat_groups.empty()) {
+        cout << "No chat groups.\n";
+    }
+    for (const auto& [name, recipients] : state.chat_groups) {
+        cout << "Group " << name << ':';
+        for (const auto id : recipients) {
+            cout << ' ' << id;
+        }
+        cout << '\n';
+    }
+}
+
+void queue_group_message(Membership& state, string_view input) {
+    const string name(next_command_word(input));
+    const auto start = input.find_first_not_of(" \t");
+    if (name.empty() || start == string_view::npos) {
+        throw invalid_argument("Usage: /g NAME MESSAGE");
+    }
+    const auto group = state.chat_groups.find(name);
+    if (group == state.chat_groups.end()) {
+        throw invalid_argument("Unknown group: " + name);
+    }
+    if (group->second.empty()) {
+        throw invalid_argument("Group has no active recipients: " + name);
+    }
+
+    const auto text = "[" + name + "] " + string(input.substr(start));
+    wire::encode_payload(PacketType::chat, wire::Chat{1, 1, text});
+    for (const auto id : group->second) {
+        state.peers.at(id).chat.enqueue(text);
+    }
+}
+
 void print_active_peers(const Membership& state) {
     if (state.peers.empty()) {
         cout << "No active peers.\n";
@@ -443,6 +545,20 @@ void process_terminal_lines(Membership& state, TerminalInput& input) {
             }
             if (text == "/msg" || text.rfind("/msg ", 0) == 0 || text.rfind("/msg\t", 0) == 0) {
                 queue_private_message(state, text);
+                continue;
+            }
+            if (text == "/groups") {
+                print_chat_groups(state);
+                continue;
+            }
+            string_view command(text);
+            const auto verb = next_command_word(command);
+            if (verb == "/group") {
+                edit_chat_group(state, command);
+                continue;
+            }
+            if (verb == "/g") {
+                queue_group_message(state, command);
                 continue;
             }
             if (state.file_sharing.command(text, file_sender(state))) {
@@ -687,6 +803,7 @@ void handle_packet(Membership& state, const wire::Datagram& packet, const sockad
     }
     case PacketType::leave:
         report_undelivered_chat(sender, peer->second.chat);
+        forget_group_recipient(state, sender);
         state.peers.erase(peer);
         state.file_sharing.peer_removed(sender);
         cout << "Peer " << sender << " left\n";
@@ -738,6 +855,7 @@ void heartbeat_cycle(Membership& state, Clock::time_point now) {
             report_undelivered_chat(peer->first, peer->second.chat);
             cout << "Peer " << peer->first << " timed out and was removed\n";
             state.file_sharing.peer_removed(peer->first);
+            forget_group_recipient(state, peer->first);
             peer = state.peers.erase(peer);
         } else {
             ++peer;
