@@ -253,6 +253,62 @@ The live sender currently sends one record per datagram so each packet fits the 
 
 Payload is 32-byte `file_id` plus `uint32 chunk_index`. The sender assigns the chunk to the destination peer. The destination then sends CHUNK_REQUEST back to the sender and stores the returned CHUNK_DATA fragments before announcing ownership with CHUNK_HAVE.
 
+## Annotated wire examples
+
+These dumps show the UDP payload, starting at offset `0x00`. Each row begins at the hexadecimal offset on its left. All multibyte fields are big-endian. The C++ codec generated and round-tripped all four examples.
+
+### JOIN
+
+```text
+0000  00 00 00 00 00 02 00 00 00 00 00 00 00 00 00 00
+0010  00 00 ff fd
+```
+
+- Offsets `0x00–0x03` contain two zero peer IDs because the newcomer has no assigned ID.
+- Offsets `0x04–0x05` are `00 02` for JOIN and protocol version 2.
+- Offsets `0x10–0x11` are `00 00` for an empty payload. The checksum at `0x12–0x13` is `ff fd`.
+
+### CHAT and its exact ACK
+
+Peer `0x1234` sends “Hi” to peer `0x5678` as sequence 1.
+
+```text
+CHAT
+0000  12 34 56 78 01 02 00 00 00 00 00 00 00 01 00 00
+0010  00 0a 49 d6 01 02 03 04 00 00 00 01 48 69
+
+ACK
+0000  56 78 12 34 05 02 00 00 00 00 00 00 00 00 00 01
+0010  00 00 92 50
+```
+
+- The CHAT header carries sequence `00 01` at `0x0c`, payload length `00 0a` at `0x10`, and checksum `49 d6` at `0x12`.
+- The CHAT payload starts at `0x14`. It contains session ID `01 02 03 04`, chat sequence `00 00 00 01`, and UTF-8 text `48 69`.
+- The ACK reverses source and destination, uses type `05` at `0x04`, and puts `00 01` in `ack_no` at `0x0e`. Its payload is empty and its checksum is `92 50`.
+
+### CHUNK_ACK
+
+Peer `0x5678` reports fragment progress to peer `0x1234`. The illustrative file ID contains bytes `00` through `1f`.
+
+```text
+0000  56 78 12 34 0d 02 00 00 00 00 00 00 00 00 00 00
+0010  00 2c 95 5b 00 01 02 03 04 05 06 07 08 09 0a 0b
+0020  0c 0d 0e 0f 10 11 12 13 14 15 16 17 18 19 1a 1b
+0030  1c 1d 1e 1f 00 00 00 03 00 00 03 c0 00 00 00 06
+```
+
+| Offset | Bytes | Meaning |
+| --- | --- | --- |
+| `0x04` | `0d` | CHUNK_ACK type |
+| `0x10` | `00 2c` | 44-byte payload |
+| `0x12` | `95 5b` | Datagram checksum |
+| `0x14–0x33` | `00 … 1f` | 32-byte file ID |
+| `0x34` | `00 00 00 03` | Chunk index 3 |
+| `0x38` | `00 00 03 c0` | Cumulative offset 960 |
+| `0x3c` | `00 00 00 06` | Bitmap bits 1 and 2 are set. The fragments at offsets 1,920 and 2,880 arrived, and bit 0 shows the gap at offset 960. |
+
+The header `seq_no` and `ack_no` are zero. The cumulative offset and bitmap carry the chunk acknowledgment in the payload.
+
 ## 4. C++ message flows and implementation
 
 | Operation | C++ entry points | Behavior |
