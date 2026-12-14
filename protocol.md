@@ -1,14 +1,10 @@
-# P2P UDP Group Chat and File Sharing Protocol
+# P2P UDP Protocol v2 — C++ implementation
 
-**Status:** Version 2 implementation specification. Version 2 adds a 32-bit session ID to CHAT (see FIXES.md, fix 5); every other packet layout is unchanged from version 1. A peer rejects datagrams that carry any other version. The localhost integration suite passes for four peers and a late joiner, including selected CHAT, CHAT-ACK, catalog-ACK and CHUNK_DATA loss injection. This does not replace testing on a lossy network or across separate LAN computers.
+The Windows C++ peer uses this application-layer protocol over IPv4 UDP for discovery, reliable chat, and distributed file sharing. A newcomer can join through any reachable active peer. Once introduced, peers communicate directly.
 
-## 1. Purpose and network model
+The [wire declarations](cpp/protocol_design.hpp) define the header, packet types, and typed payloads. The [usage guide](cpp/Instructions%20to%20Use.md) explains how to run the application.
 
-This is an application-layer protocol carried in UDP datagrams. Each peer has a UDP socket and can send to and receive from other peers. A bootstrap peer may help a newcomer discover the group, but it is not a permanent server and does not store the group's files centrally.
-
-The current `p2p_file.py` uses binary protocol datagrams for membership, chat, and file catalog/chunk transfer. The bootstrap peer assigns an ID to a newcomer, but it is only a discovery helper; peers exchange data directly and no central file store is used. File placement, rebalancing, repair, and chunk integrity are implemented but still require live multi-peer verification.
-
-## 2. Datagram layout
+## 1. Datagram layout
 
 Each binary datagram is:
 
@@ -16,33 +12,26 @@ Each binary datagram is:
 20-byte header | payload bytes
 ```
 
-The current Python format is:
+Multibyte integers use network byte order (big-endian). The codec serializes each field explicitly.
 
-```python
-HEADER_FORMAT = "!HHBBHIHHHH"
-```
-
-`!` means network byte order (big-endian) with standard field sizes. The format is 20 bytes long.
-
-| Order | Field | Format | Size | Current/proposed meaning |
+| Order | Field | C++ integer type | Size | Meaning |
 |---:|---|---:|---:|---|
-| 1 | Source peer ID | `H` | 2 bytes | ID of the sending peer. ID 0 is used only by an unassigned JOIN request. |
-| 2 | Destination peer ID | `H` | 2 bytes | ID of the intended peer. ID 0 is reserved for an unassigned JOIN; 65535 is reserved for group broadcast. |
-| 3 | Packet type | `B` | 1 byte | Identifies the message format. |
-| 4 | Protocol version | `B` | 1 byte | Must be 2. Datagrams with any other value are rejected. |
-| 5 | Flags | `H` | 2 bytes | Reserved; all bits must be zero. A receiver rejects nonzero flags. |
-| 6 | Group ID | `I` | 4 bytes | Reserved; must be zero (one group per process). A receiver rejects a nonzero group ID. |
-| 7 | Sequence number | `H` | 2 bytes | Per-recipient CHAT packet sequence; must be zero for every other packet type (including CHUNK_DATA). |
-| 8 | Acknowledgment number | `H` | 2 bytes | Exact CHAT packet sequence carried by ACK; must be zero for every other packet type. |
-| 9 | Payload length | `H` | 2 bytes | Number of payload bytes, excluding the 20-byte header. |
-| 10 | Checksum | `H` | 2 bytes | 16-bit one's-complement Internet checksum over the full datagram with this field zeroed during calculation. |
+| 1 | Source peer ID | `uint16_t` | 2 bytes | ID of the sending peer. ID 0 is used only by an unassigned JOIN request. |
+| 2 | Destination peer ID | `uint16_t` | 2 bytes | ID of the intended peer. ID 0 is reserved for an unassigned JOIN; 65535 is reserved for group broadcast. |
+| 3 | Packet type | `uint8_t` | 1 byte | Identifies the message format. |
+| 4 | Protocol version | `uint8_t` | 1 byte | Must be 2. Datagrams with any other value are rejected. |
+| 5 | Flags | `uint16_t` | 2 bytes | Reserved; all bits must be zero. A receiver rejects nonzero flags. |
+| 6 | Group ID | `uint32_t` | 4 bytes | Reserved; must be zero (one group per process). A receiver rejects a nonzero group ID. |
+| 7 | Sequence number | `uint16_t` | 2 bytes | Per-recipient CHAT packet sequence; must be zero for every other packet type (including CHUNK_DATA). |
+| 8 | Acknowledgment number | `uint16_t` | 2 bytes | Exact CHAT packet sequence carried by ACK; must be zero for every other packet type. |
+| 9 | Payload length | `uint16_t` | 2 bytes | Number of payload bytes, excluding the 20-byte header. |
+| 10 | Checksum | `uint16_t` | 2 bytes | 16-bit one's-complement Internet checksum over the full datagram with this field zeroed during calculation. |
 
 ### Peer IDs and broadcast
 
 - Peer IDs are 16-bit unsigned values.
 - The selected broadcast ID is **65535**. A datagram with destination ID 65535 is intended for all peers.
-- `random.randrange(1, 65535)` generates IDs from 1 through 65534, so it does not generate the broadcast ID.
-- ID `0` is reserved for an unassigned newcomer. JOIN uses source ID 0 and destination ID 0; the configured UDP address identifies the bootstrap peer. JOIN_ACK assigns the peer ID in its header destination field. Active peer IDs range from 1 through 65534.
+- ID `0` is reserved for an unassigned newcomer. JOIN uses source ID 0 and destination ID 0; the configured UDP address identifies the contacted peer. JOIN_ACK assigns the peer ID in its header destination field. Active peer IDs range from 1 through 65534.
 - The destination ID is an application-level signal. A peer may still send a separate UDP datagram to every known peer address; that is not the same as using the IP-level UDP broadcast address.
 
 ### Length and size rules
@@ -51,13 +40,13 @@ HEADER_FORMAT = "!HHBBHIHHHH"
 - The receiver must reject a datagram when the actual payload length does not equal this field.
 - Maximum UDP application datagram: 1,024 bytes. The receiver uses `recvfrom(1024)` and the parser rejects larger messages. A CHUNK_DATA fragment can carry up to 960 data bytes after its 20-byte header and 44-byte fragment metadata.
 
-## 3. Packet type registry
+## 2. Packet type registry
 
-Packet type numbers currently assigned in `protocol_design.py`:
+Packet type numbers defined by [PacketType](cpp/protocol_design.hpp).
 
 | ID | Name | Payload layout | Current status |
 |---:|---|---|---|
-| 0 | JOIN | Empty | Live newcomer sends this to the bootstrap UDP address with source and destination IDs set to 0; it retries until JOIN_ACK arrives. |
+| 0 | JOIN | Empty | Live newcomer sends this to the selected peer UDP address with source and destination IDs set to 0; it retries until JOIN_ACK arrives. |
 | 1 | CHAT | `uint32 session_id`, `uint32 chat_sequence`, then UTF-8 text | Live encoder/parser, per-peer ordering, duplicate handling, and exact ACKs exist. |
 | 2 | CHUNK_REQUEST | 32-byte file ID + three `uint32` values: `chunk_index`, `start_offset`, `length` | Live handler requests a byte range from a stored chunk; range requests resume partial downloads. |
 | 3 | LEAVE | Empty | Live peer sends one unacknowledged packet to each known peer; heartbeat timeout covers a lost LEAVE. |
@@ -79,7 +68,7 @@ Packet type numbers currently assigned in `protocol_design.py`:
 
 The registry is not complete until every type has a precise purpose, payload layout, and message flow, or is explicitly marked reserved for a later version.
 
-## 4. Payload formats
+## 3. Payload formats
 
 All multi-byte integers use network byte order. Binary fields are concatenated in the order shown.
 
@@ -103,9 +92,9 @@ peer_count repetitions of:
 
 Each peer record is 8 bytes. `socket.inet_aton(ip)` converts a dotted IPv4 address into its 4-byte representation. The current encoder uses `struct.pack("!H4sH", peer_id, ip_bytes, port)`.
 
-The header source ID is the bootstrap or responding peer. For an initial join, the header destination ID is the newly assigned ID; for peer-list repair it is the requester's existing ID. The payload carries the responder and its currently known peers, excluding the newcomer for the initial response. A peer-list repair response contains the responder's full current snapshot, including the requester. A peer list that exceeds one datagram is not fragmented yet; the 1,024-byte datagram limit allows at most 125 peer records in one JOIN_ACK.
+The header source ID is the responding peer. For an initial join, the header destination ID is the newly assigned ID; for peer-list repair it is the requester's existing ID. The payload carries the responder and its currently known peers, excluding the newcomer for the initial response. A peer-list repair response contains the responder's full current snapshot, including the requester. A peer list that exceeds one datagram is not fragmented yet; the 1,024-byte datagram limit allows at most 125 peer records in one JOIN_ACK.
 
-An unassigned newcomer retries the same empty JOIN datagram to its configured bootstrap once per second, for up to five retries after the first send. The bootstrap treats another JOIN from the same UDP source address as a retry and returns the same assigned ID and current peer list.
+An unassigned newcomer retries the same empty JOIN datagram to its configured entry peer once per second, for up to five retries after the first send. The contacted peer treats another JOIN from the same UDP source address as a retry and returns the same assigned ID and current peer list.
 
 ### PEER_LIST_REQ (type 18)
 
@@ -176,7 +165,7 @@ uint32 cumulative_offset
 uint32 bitmap
 ```
 
-The payload is 44 bytes. Header `seq_no` and `ack_no` are both zero; the chunk identity and byte ranges are in the payload. `cumulative_offset` is the first byte offset not yet cumulatively received and is aligned to the 960-byte fragment size, or equals the chunk size when the entire chunk is contiguous. Bitmap bit 0 describes the fragment beginning at `cumulative_offset`; each higher bit describes the next 960-byte fragment. A set bit means that fragment was received. Bit 31 therefore reports the 32nd fragment beginning at or after the cumulative offset. The receiver sends this ACK after each accepted fragment, including a duplicate. The sender keeps a window of at most 32 fragments and retries only missing fragments using the peer's current RTO, for up to five send rounds per window. CHUNK_ACK is not itself acknowledged. The live handler validates the sender, file/chunk identity, and cumulative offset before applying it.
+The payload is 44 bytes. Header `seq_no` and `ack_no` are both zero; the chunk identity and byte ranges are in the payload. `cumulative_offset` is the first byte offset not yet cumulatively received and is aligned to the 960-byte fragment size, or equals the chunk size when the entire chunk is contiguous. Bitmap bit 0 describes the fragment beginning at `cumulative_offset`; each higher bit describes the next 960-byte fragment. A set bit means that fragment was received. Bit 31 therefore reports the 32nd fragment beginning at or after the cumulative offset. The receiver sends this ACK after each accepted fragment, including a duplicate. The sender keeps a window of at most 32 fragments and retries only missing fragments using the peer's current RTO, for up to eight send rounds per window. CHUNK_ACK is not itself acknowledged. The live handler validates the sender, file/chunk identity, and cumulative offset before applying it.
 
 ### CHUNK_NAK (type 12) - chunk request failure
 
@@ -242,7 +231,7 @@ Payload: one peer record, using the same 8-byte record as JOIN_ACK:
 uint16 peer_id | 4-byte IPv4 address | uint16 UDP port
 ```
 
-The bootstrap sends a separate NEW_PEER datagram to each existing peer after it accepts a newcomer. If a notification is lost, the joining peer's HEARTBEAT can introduce the newcomer to a peer that did not receive it.
+The contacted peer sends a separate NEW_PEER datagram to each existing peer after it accepts a newcomer. If a notification is lost, the joining peer's HEARTBEAT can introduce the newcomer to a peer that did not receive it.
 
 ### FILE_LIST (type 8)
 
@@ -264,100 +253,26 @@ The live sender currently sends one record per datagram so each packet fits the 
 
 Payload is 32-byte `file_id` plus `uint32 chunk_index`. The sender assigns the chunk to the destination peer. The destination then sends CHUNK_REQUEST back to the sender and stores the returned CHUNK_DATA fragments before announcing ownership with CHUNK_HAVE.
 
-## 5. Reliability and ordering
+## 4. C++ message flows and implementation
 
-UDP can lose, duplicate, or reorder datagrams. Chat uses the header's 16-bit per-peer sequence and exact acknowledgment fields. Chunk data uses a separate selective-ACK window keyed by file and chunk.
+| Operation | C++ entry points | Behavior |
+| --- | --- | --- |
+| Encode and receive | [protocol_design.cpp](cpp/protocol_design.cpp) and [p2p_file.cpp](cpp/p2p_file.cpp) | `make_datagram` writes fields in network byte order, computes the payload length, and inserts the checksum. `poll_peer_socket` passes each datagram to `check_datagram` before calling `handle_packet`. The decoder validates the datagram and reads a typed payload with `PacketReader`. |
+| Join and discover | `handle_join`, `merge_snapshot`, and `handle_heartbeat` in [p2p_file.cpp](cpp/p2p_file.cpp) | A newcomer sends JOIN once a second for up to six attempts. Any active peer can assign an ID and return a JOIN_ACK snapshot. A duplicate JOIN from the same endpoint reuses the assigned ID. NEW_PEER and subsequent heartbeats introduce the newcomer to the rest of the group. |
+| Maintain membership | `heartbeat_cycle` and `handle_heartbeat` in [p2p_file.cpp](cpp/p2p_file.cpp) | Heartbeats run every 2 seconds and carry the peer count and CRC-32 membership view. Two consecutive view mismatches trigger a PEER_LIST_REQ. LEAVE removes the peer immediately, and 6 seconds without contact can trigger timeout removal. |
+| Send and receive chat | `OutgoingChat`, `IncomingChat`, `handle_chat`, and `queue_group_message` in [p2p_file.cpp](cpp/p2p_file.cpp) | Each recipient has an eight-packet send window. An exact ACK clears one outstanding packet. The receiver delivers in order, ACKs duplicates, and discards packets ahead of the next expected sequence. The sender drains the window before starting a new session at sequence exhaustion. |
+| Exchange the catalog | [peer_files.cpp](cpp/peer_files.cpp) and [file_catalog.cpp](cpp/file_catalog.cpp) | FILE_LIST, CHUNK_HASH, and CHUNK_HAVE communicate file metadata, chunk digests, and ownership. Each has a matching ACK and retry state. |
+| Place and repair replicas | [replica_placement.cpp](cpp/replica_placement.cpp) | Placement spreads 256 KiB chunks across peers and targets two owners per chunk. Peers request replacement replicas after departures and can assign copies to late joiners. A surviving copy is required for repair. |
+| Transfer and verify a file | `advance_chunk_fetches` and `schedule_downloads` in [chunk_transfer.cpp](cpp/chunk_transfer.cpp), with [chunk_store.cpp](cpp/chunk_store.cpp) | The scheduler keeps up to four chunk fetches active and assigns at most two to one source. It prefers chunks with fewer live owners. An upload window covers up to 32 fragments, and selective ACKs drive resends. A stalled fetch can switch sources and retain received fragments. A digest mismatch discards that chunk's data and triggers another attempt. The completed file is published after its SHA-256 matches the file ID. |
 
-Implemented reliable-chat behavior:
+Network-wide chat queues text for all active recipients. Direct messages and named groups queue the same CHAT payload for selected recipients. A named group is a sender-managed recipient list, and the group label is part of the message text. These commands use the v2 CHAT format and leave the reserved header group ID at zero. [Messaging commands](cpp/Instructions%20to%20Use.md#send-messages-to-a-named-group)
 
-1. A sender assigns a 16-bit sequence number to each CHAT sent to a particular peer. A separate 32-bit chat sequence orders group chat messages from the sender.
-2. The receiver checks the sequence number and sends an ACK whose `ack_no` equals that packet's sequence number.
-3. The sender maintains an eight-packet per-peer window and retransmits a packet if its ACK does not arrive before its timeout. Per-peer SRTT and RTTVAR update from unambiguous ACK samples; RTO is clamped to 0.2–3 seconds and backs off on retransmission.
-4. The receiver ignores duplicate packets for delivery but sends the ACK again.
-5. For ordered chat delivery, the receiver accepts only the next expected chat sequence. It discards a future message without ACK; retrying the missing packet allows the receiver to progress.
+Chat retry timing uses smoothed round-trip time and deviation sampled from packets that were acknowledged without being retransmitted. The usual RTO is clamped to 0.2–3 seconds, and CHAT retries back off within that limit. Chunk transfer uses its own window and progress timers. [Timing implementation](cpp/peer_timing.hpp)
 
-The per-peer CHAT window is eight datagrams. Per-peer SRTT and RTTVAR are updated from ACKs for packets that were not retransmitted; RTO is clamped to 0.2–3 seconds and doubles on retransmission up to 3 seconds. CHAT packets are retried until acknowledged or that peer is removed. Packet and chat sequence counters start at 1; before the 16-bit packet sequence is exhausted, the sender drains the pending window, starts a fresh session ID, and resets both counters. ACK packets are not acknowledged.
+## 5. Verification
 
-For chunk transfer, CHUNK_ACK is a separate selective acknowledgement keyed by `(file_id, chunk_index)`. Its cumulative offset and 32-bit fragment bitmap report received byte ranges; it does not use the header's exact `ack_no`. A sender keeps at most 32 fragments outstanding for a chunk and resends only missing fragments using the current peer RTO, for up to five rounds per window. If the requested owner lacks the bytes, it sends CHUNK_NAK with NOT_STORED and the requester tries its next known owner. The integration test drops one CHUNK_DATA fragment and observes retransmission; systematic CHUNK_ACK loss still needs a targeted test.
+The [protocol vector test](tester/protocol_vectors.cpp) exercises all 19 v2 packet types and 14 malformed inputs. The [four-peer fault suite](tester/test_faults.ps1) checks ordered chat, group recipient isolation, late joining via a regular peer, selected membership and transfer loss, alternate-source recovery, and replica repair. The [test guide](tester/README.md) contains the build and run commands. See the [C++ project report](PROJECT_REPORT.md) for recorded results.
 
-## 6. Message flows
+## 6. Versioning rule
 
-Membership, chat, and file exchange use the binary protocol messages described here.
-
-### Join
-
-1. A newcomer binds its UDP socket and sends an empty binary JOIN with source and destination ID 0 to the configured bootstrap address. It retries the same datagram once per second, up to five retries, until joined.
-2. The bootstrap deduplicates a retry by its UDP source address, assigns or reuses an active ID, and replies with JOIN_ACK. The assigned ID is in the JOIN_ACK destination-ID header field; its payload contains the bootstrap and the known peer records.
-3. The newcomer records the assigned ID and returned peers. It then sends heartbeats to every known peer and exchanges its file catalog.
-4. The bootstrap sends a binary NEW_PEER record separately to each existing peer and sends the newcomer's catalog to it.
-5. A peer that misses NEW_PEER can learn the newcomer from its HEARTBEAT source address. Repeated view mismatches are repaired by PEER_LIST_REQ followed by a JOIN_ACK snapshot.
-
-### Heartbeat and failure detection
-
-- Peers send binary HEARTBEAT every 2 seconds to each known peer. It carries active peer count and CRC-32 of the sorted membership IDs; a peer is removed after 6 seconds without a heartbeat.
-- After two consecutive view mismatches, a peer sends binary PEER_LIST_REQ; the receiver answers with binary JOIN_ACK containing its current peer snapshot, which the requester merges.
-- A peer that exits normally sends one binary LEAVE to each known peer; recipients remove it immediately. If LEAVE is lost, heartbeat timeout removes the peer.
-- HEARTBEAT and LEAVE are not transport-ACKed. Heartbeat repetition handles lost heartbeats; the timeout handles a lost LEAVE.
-
-### Chat
-
-Current flow: sender assigns each peer its own sequence stream, sends up to eight outstanding CHAT packets per peer, and retransmits the same datagram on timeout until its exact ACK arrives. The receiver ACKs duplicates but displays each accepted chat sequence once and in order.
-
-Current status: binary CHAT and ACK are used by the live P2P program with per-peer windows, adaptive retransmission timing, exact ACKs, duplicate suppression, and ordered acceptance.
-
-### File transfer
-
-Current basic flow: after at least three peers are known, `/index <path>` hashes a file, divides it into 256 KiB chunks, uses bounded HRW hashing to select two owners per chunk, advertises metadata/ownership, and sends REPLICATE_REQ to remote owners. The indexer keeps each REPLICATE_REQ and resends it every 2 seconds, up to 10 times, until that owner's CHUNK_HAVE arrives or the owner is removed. A peer declines a replica that would give it every chunk of a file. A destination requests its chunk, reassembles CHUNK_DATA, stores it, and announces CHUNK_HAVE. The source removes its temporary chunk copy after both assigned peers report ownership. A requester uses `/download <file_id_hex> [output_path]`; a sliding pool keeps up to four chunk downloads active, prefers chunks with fewer owners, and plans at most two concurrent chunk downloads per source. It sends ranged requests, resumes from the first missing byte, fails over after three per-peer RTOs without progress (each new owner gets its own three-RTO budget), retries a failed chunk up to three times with a fresh owner list, rebuilds the file, and verifies its SHA-256 against the file ID. Local integration verifies real outgoing-slot saturation returns BUSY and the download path recovers.
-
-Peers exchange one CHUNK_HASH digest per cataloged chunk. For each requested chunk, the source sends CHUNK_DATA in windows of up to 32 fragments. The receiver sends CHUNK_ACK with cumulative progress and a bitmap of later received fragments. After waiting one full peer RTO (or until the whole window is acknowledged), the source retransmits only unacknowledged fragments, for at most five send rounds per window; if a window remains incomplete, the requester can resume with another owner after three RTOs without progress. After reassembly, the receiver checks the chunk digest before storing it. A mismatch produces CHUNK_NAK/HASH_MISMATCH; an unavailable chunk produces CHUNK_NAK/NOT_STORED. In either case, the requester tries its next advertised owner. Source-crash failover was exercised; packet-loss and intentional hash-mismatch behavior still need targeted tests.
-
-After a graceful LEAVE or heartbeat timeout, each peer removes the departed owner from its catalog. If a chunk is under-replicated and a surviving owner has the local chunk bytes, the lowest-ID surviving owner sends `REPLICATE_REQ` to an unassigned active peer. It retries the request periodically until a `CHUNK_HAVE` announcement restores the two-owner count. If no surviving peer has the chunk bytes, this mechanism cannot recover it.
-
-When a peer joins, it uses the current peer IDs and bounded HRW placement algorithm to find chunks assigned to it. Existing owners send `FILE_LIST`, `CHUNK_HASH`, and `CHUNK_HAVE`; the joining peer waits for each expected digest, requests its missing assigned chunks with ranged `CHUNK_REQUEST`, verifies and stores the data, and announces ownership with `CHUNK_HAVE`.
-
-Limitations: initial placement runs when `/index` is issued and needs three known peers and at least two chunks. Join rebalancing adds the joining peer's assigned copies but retains older replicas, so extras can remain. Four-peer placement, multi-source download, source-crash failover, re-replication, one-time CHAT/catalog ACK/data-fragment loss, real outgoing-slot BUSY, and corrupt-chunk fallback passed the supplied localhost integration test. Packet-loss cases not explicitly listed still need targeted tests; safe removal of surplus replicas is not implemented.
-
-## 7. Current implementation inventory
-
-### Implemented or prototyped
-
-- 20-byte binary header format and packet type mapping through type 18.
-- Payload encoders/parsers for CHAT, CHUNK_REQUEST, ACK, JOIN_ACK, PEER_LIST_REQ, CHUNK_DATA, FILE_LIST, FILE_LIST_ACK, CHUNK_HAVE, CHUNK_HAVE_ACK, REPLICATE_REQ, CHUNK_ACK, CHUNK_NAK, CHUNK_HASH, and CHUNK_HASH_ACK.
-- FILE_LIST records, CHUNK_HASH digests, and CHUNK_HAVE announcements are acknowledged and retried up to five times when their matching ACK is missing. The localhost integration test deliberately drops one of each ACK type and verifies a sender retry recovers it.
-- File SHA-256 helper and a local two-fragment CHUNK_DATA reassembly demonstration.
-- In-memory FILE_LIST/CHUNK_HAVE catalog exchange, REPLICATE_REQ placement, and on-disk chunk store.
-- Basic live ranged CHUNK_REQUEST/CHUNK_DATA transfer, an adaptive sliding download pool of up to four chunks, request retries/failover, and whole-file SHA-256 verification.
-- Chunk serving is limited to one concurrent outgoing transfer per peer; excess requests receive CHUNK_NAK/BUSY so the requester can retry or use another owner.
-- Bounded HRW placement, a requested 4 MiB socket receive buffer, paced CHUNK_DATA bursts, and CRC-32 membership-view repair.
-- Binary UDP membership with JOIN retries, ID assignment and peer snapshots in JOIN_ACK, NEW_PEER announcements, HEARTBEAT/LEAVE, heartbeat-view repair, and timeout removal. Four-peer localhost membership and crash timeout were observed by the supplied integration test.
-- Local screenshots show three-peer discovery, heartbeat/timeout behavior, and graceful leave behavior.
-
-### Remaining implementation and verification
-
-- Live membership packets use the binary packet layouts documented above. Localhost tests now cover rapid concurrent joins, unique assignments, dropped JOIN/JOIN_ACK/HEARTBEAT, duplicate-ID insertion rejection, and the peer-list size boundary. A JOIN_ACK peer list is currently limited to one datagram.
-- Flags and multi-group semantics are not defined for version 2; unused flag bits must stay zero.
-- A peer advertises the local address it uses to reach its bootstrap (or the `--ip` value), and a receiver of JOIN_ACK uses the responder's real UDP source address. Runs across separate machines still need network testing.
-- Selected packet-loss simulation and intentional integrity-failure behavior passed in the localhost integration test, including JOIN, JOIN_ACK, HEARTBEAT, CHUNK_REQUEST, CHUNK_ACK, selected catalog ACKs, CHAT, and CHUNK_DATA. Cross-machine behavior still requires verification.
-
-## 8. Remaining protocol and project checklist
-
-- [x] Document header field semantics, checksum behavior, broadcast ID 65535, unassigned ID 0, exact ACKs, sequence exhaustion, and current retry rules.
-- [x] Integrate binary JOIN, JOIN_ACK, NEW_PEER, LEAVE, HEARTBEAT, and PEER_LIST_REQ handlers; four-peer localhost membership and selected membership loss cases were exercised.
-- [x] Document current JOIN, CHAT, file-transfer, LEAVE, and HEARTBEAT flows.
-- [x] Add encoders and parsers for the packet types currently used by chat and file transfer, including ranged CHUNK_REQUEST and PEER_LIST_REQ.
-- [x] Validate packet length and checksum before the live handlers accept a packet.
-- [x] Add [C++ round-trip vectors and malformed-packet checks](tester/protocol_vectors.cpp) for the version 2 codec.
-- [x] Run file placement/download with four peers, multiple sources, and a stopped chunk source; record the integration output and repeat from `python integration_test.py`.
-- [x] Simulate selected CHAT, JOIN, HEARTBEAT, CHUNK_REQUEST, CHUNK_ACK, catalog-ACK, and CHUNK_DATA loss plus corrupt-chunk fallback; record the integration results.
-- [ ] Test a real multi-machine LAN and substantially larger live groups.
-
-Run the codec tests from the repository's `cpp` folder after building. Use the same C++17 compiler path as in the C++ quick start.
-
-```powershell
-& $compiler -std=c++17 -Wall -Wextra -Wpedantic -Werror ..\tester\protocol_vectors.cpp .\protocol_design.cpp -o .\build\protocol_vectors.exe
-if ($LASTEXITCODE -eq 0) { .\build\protocol_vectors.exe }
-```
-
-## 9. Versioning rule
-
-The current protocol version is 2 (version 1 had no CHAT session ID). If peers change the meaning of a field or payload format incompatibly, increment the protocol version or introduce a clearly defined version-negotiation rule. A peer should reject or safely ignore unsupported versions rather than guessing their format.
+Version 2 introduced a CHAT session ID. The C++ decoder rejects unsupported versions. An incompatible header or payload change requires a version increment or a defined negotiation rule.
