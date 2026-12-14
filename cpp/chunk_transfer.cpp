@@ -470,8 +470,9 @@ void schedule_downloads(FileSharingState& state, Clock::time_point now) {
         const auto& id = it->first;
         auto& download = it->second;
         const auto& file = state.catalog.files.at(id);
-        if (download.completed.size() == file.chunk_count || now >= download.deadline) {
-            finish_download(state, id, download, file, download.completed.size() != file.chunk_count);
+        const bool complete = download.completed.size() == file.chunk_count;
+        if (complete || now >= download.deadline) {
+            finish_download(state, id, download, file, !complete);
             it = state.downloads.erase(it);
             continue;
         }

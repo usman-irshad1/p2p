@@ -386,44 +386,6 @@ void read_terminal(shared_ptr<TerminalInput> input) {
     }
 }
 
-void queue_private_message(Membership& state, string_view command) {
-    constexpr auto usage = "Usage: /msg PEER_ID MESSAGE";
-    const auto first = command.find_first_not_of(" \t", 4);
-    if (first == string_view::npos) {
-        throw invalid_argument(usage);
-    }
-    const auto id_end = command.find_first_of(" \t", first);
-    if (id_end == string_view::npos) {
-        throw invalid_argument(usage);
-    }
-    const auto text_start = command.find_first_not_of(" \t", id_end);
-    if (text_start == string_view::npos) {
-        throw invalid_argument(usage);
-    }
-
-    PeerId recipient = 0;
-    const auto result = std::from_chars(command.data() + first, command.data() + id_end, recipient);
-    if (result.ec != std::errc{} || result.ptr != command.data() + id_end ||
-        recipient == 0 || recipient > max_peer_id) {
-        throw invalid_argument("Peer ID must be between 1 and 65534");
-    }
-    const auto peer = state.peers.find(recipient);
-    if (peer == state.peers.end()) {
-        throw invalid_argument("Peer " + std::to_string(recipient) + " is not active. Use /peers to list recipients.");
-    }
-
-    // The label is ordinary chat text so Python peers can display it, too.
-    auto text = "[private] " + string(command.substr(text_start));
-    wire::encode_payload(PacketType::chat, wire::Chat{1, 1, text});
-    peer->second.chat.enqueue(std::move(text));
-}
-
-void forget_group_recipient(Membership& state, PeerId id) {
-    for (auto& [name, recipients] : state.chat_groups) {
-        recipients.erase(id);
-    }
-}
-
 string_view next_command_word(string_view& input) {
     const auto start = input.find_first_not_of(" \t");
     if (start == string_view::npos) {
@@ -437,18 +399,53 @@ string_view next_command_word(string_view& input) {
     return word;
 }
 
+PeerId parse_chat_peer_id(string_view text) {
+    PeerId id = 0;
+    const auto end = text.data() + text.size();
+    const auto result = std::from_chars(text.data(), end, id);
+    if (result.ec != std::errc{} || result.ptr != end || id == 0 || id > max_peer_id) {
+        throw invalid_argument("Peer ID must be between 1 and 65534");
+    }
+    return id;
+}
+
+void queue_private_message(Membership& state, string_view command) {
+    command.remove_prefix(4); // Skip /msg.
+    const auto recipient_text = next_command_word(command);
+    const auto message_start = command.find_first_not_of(" \t");
+    if (recipient_text.empty() || message_start == string_view::npos) {
+        throw invalid_argument("Usage: /msg PEER_ID MESSAGE");
+    }
+
+    const auto recipient = parse_chat_peer_id(recipient_text);
+    const auto peer = state.peers.find(recipient);
+    if (peer == state.peers.end()) {
+        throw invalid_argument("Peer " + std::to_string(recipient) + " is not active. Use /peers to list recipients.");
+    }
+
+    auto text = "[private] " + string(command.substr(message_start));
+    wire::encode_payload(PacketType::chat, wire::Chat{1, 1, text});
+    peer->second.chat.enqueue(std::move(text));
+}
+
+void forget_group_recipient(Membership& state, PeerId id) {
+    for (auto& [name, recipients] : state.chat_groups) {
+        recipients.erase(id);
+    }
+}
+
 void edit_chat_group(Membership& state, string_view input) {
     constexpr auto usage = "Usage: /group create NAME | /group add NAME PEER_ID | "
                            "/group remove NAME PEER_ID | /group delete NAME";
     const auto action = next_command_word(input);
     const string name(next_command_word(input));
-    const auto member = next_command_word(input);
+    const auto member_id = next_command_word(input);
     if (name.empty() || name.size() > 32 ||
         name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") != string::npos ||
         !next_command_word(input).empty()) {
         throw invalid_argument(usage);
     }
-    if (action == "create" && member.empty()) {
+    if (action == "create" && member_id.empty()) {
         if (!state.chat_groups.try_emplace(name).second) {
             throw invalid_argument("Group already exists: " + name);
         }
@@ -459,20 +456,15 @@ void edit_chat_group(Membership& state, string_view input) {
     if (group == state.chat_groups.end()) {
         throw invalid_argument("Unknown group: " + name);
     }
-    if (action == "delete" && member.empty()) {
+    if (action == "delete" && member_id.empty()) {
         state.chat_groups.erase(group);
         cout << "Deleted group " << name << '\n';
         return;
     }
-    if (member.empty() || (action != "add" && action != "remove")) {
+    if (member_id.empty() || (action != "add" && action != "remove")) {
         throw invalid_argument(usage);
     }
-    PeerId id = 0;
-    const auto end = member.data() + member.size();
-    const auto parsed = std::from_chars(member.data(), end, id);
-    if (parsed.ec != std::errc{} || parsed.ptr != end || id == 0 || id > max_peer_id) {
-        throw invalid_argument("Peer ID must be between 1 and 65534");
-    }
+    const auto id = parse_chat_peer_id(member_id);
     if (action == "add") {
         if (!state.peers.count(id)) {
             throw invalid_argument("Peer is not active. Use /peers to list recipients.");

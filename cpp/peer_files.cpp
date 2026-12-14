@@ -240,9 +240,11 @@ void FileSharing::receive(const wire::Datagram& packet, const Send& send) {
         state.pending_announcements.erase({sender, packet.header.type, {std::get<wire::Digest>(packet.payload), 0}});
         break;
     case PacketType::chunk_hash_ack:
-    case PacketType::chunk_have_ack:
-        state.pending_announcements.erase({sender, packet.header.type, chunk_key(std::get<wire::ChunkRef>(packet.payload))});
+    case PacketType::chunk_have_ack: {
+        const auto& chunk = std::get<wire::ChunkRef>(packet.payload);
+        state.pending_announcements.erase({sender, packet.header.type, chunk_key(chunk)});
         break;
+    }
     case PacketType::chunk_request:
     case PacketType::chunk_data:
     case PacketType::chunk_ack:

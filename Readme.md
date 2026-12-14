@@ -5,7 +5,12 @@ A Windows C++17 peer application for discovering peers, exchanging reliable grou
 - [Instructions to Run](cpp/Instructions%20to%20Use.md) — build the peer and follow the illustrated localhost and LAN walkthroughs.
 - [C++ Project Report](PROJECT_REPORT.md) — read the design, verification results, and measured download and failover timings.
 
-Named chat groups let a sender reuse a selected list of peers. See [Send messages to a named group](cpp/Instructions%20to%20Use.md#send-messages-to-a-named-group) for the commands.
+## Messaging features
+
+- **Network-wide chat** delivers messages to the active peers in the network.
+- **Direct messages** send to a single peer selected by ID.
+- **Named group messaging** lets a sender create a reusable recipient list, add or remove active peers, and send with `/g NAME MESSAGE`. Group messages use the same per-recipient ordering, acknowledgments, and retries as regular chat. Lists are kept for the current session. [Group commands](cpp/Instructions%20to%20Use.md#send-messages-to-a-named-group)
+- **Group messaging changes** were delivered in three commits covering implementation, regression tests, and documentation. [View the three commits](https://github.com/usman-irshad1/p2p/compare/1ce4b64...3eac367)
 
 ## Protocol version 2
 

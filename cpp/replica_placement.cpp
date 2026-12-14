@@ -100,8 +100,8 @@ void request_replica(FileSharingState& state, const ChunkKey& chunk, PeerId targ
 
 map<PeerId, uint64_t> owner_counts(const catalog::FileMetadata& file) {
     map<PeerId, uint64_t> counts;
-    for (const auto& entry : file.chunk_owners) {
-        for (const auto owner : entry.second) {
+    for (const auto& [index, owners] : file.chunk_owners) {
+        for (const auto owner : owners) {
             ++counts[owner];
         }
     }
@@ -137,10 +137,14 @@ void repair_under_replicated_chunks(FileSharingState& state, const Send& send, C
             }
             optional<std::pair<uint64_t, PeerId>> target;
             for (const auto peer : state.peers) {
-                const auto rank = std::make_pair(held[peer], peer);
-                if (held[peer] + 1 < file.chunk_count &&
-                    !std::binary_search(owners.begin(), owners.end(), peer) &&
-                    (!target || rank < *target)) {
+                const auto chunks_held = held[peer];
+                const bool would_hold_entire_file = chunks_held + 1 >= file.chunk_count;
+                if (would_hold_entire_file || std::binary_search(owners.begin(), owners.end(), peer)) {
+                    continue;
+                }
+                // Prefer the peer with fewer chunks, then the lower peer ID.
+                const auto rank = std::make_pair(chunks_held, peer);
+                if (!target || rank < *target) {
                     target = rank;
                 }
             }

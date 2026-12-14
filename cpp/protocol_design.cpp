@@ -84,7 +84,12 @@ bool valid_utf8(string_view text) {
         if (lead < 0xc2 || lead > 0xf4) {
             return false;
         }
-        const unsigned length = lead < 0xe0 ? 2 : (lead < 0xf0 ? 3 : 4);
+        unsigned length = 2;
+        if (lead >= 0xf0) {
+            length = 4;
+        } else if (lead >= 0xe0) {
+            length = 3;
+        }
         if (text.size() - i < length - 1) {
             return false;
         }
@@ -96,6 +101,7 @@ bool valid_utf8(string_view text) {
             }
             codepoint = (codepoint << 6) | (next & 0x3f);
         }
+        // Reject overlong encodings, surrogate code points, and values above Unicode's limit.
         constexpr uint32_t minimum[] = {0, 0, 0x80, 0x800, 0x10000};
         if (codepoint < minimum[length] || codepoint > 0x10ffff ||
             (codepoint >= 0xd800 && codepoint <= 0xdfff)) {

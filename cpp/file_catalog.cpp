@@ -152,11 +152,11 @@ vector<protocol::ChunkRef> remove_peer(Catalog& catalog, uint16_t peer_id) {
         auto& chunks = catalog.files.at(file_id).chunk_owners;
         for (auto chunk = chunks.begin(); chunk != chunks.end();) {
             auto& owners = chunk->second;
-            if (owners.count(peer_id) == 1 && owners.size() == 1) {
+            const bool was_owned_by_peer = owners.erase(peer_id) != 0;
+            if (was_owned_by_peer && owners.empty()) {
                 orphaned.push_back({file_id, chunk->first});
                 chunk = chunks.erase(chunk);
             } else {
-                owners.erase(peer_id);
                 ++chunk;
             }
         }

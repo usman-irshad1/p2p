@@ -239,11 +239,8 @@ vector<uint32_t> split_and_store_file(const fs::path& source_path, const fs::pat
     }
     auto source = open_input(source_path);
     vector<uint32_t> indices;
-    for (;;) {
-        const auto data = read_bytes(source, chunk_size);
-        if (data.empty()) {
-            return indices;
-        }
+    for (auto data = read_bytes(source, chunk_size); !data.empty();
+         data = read_bytes(source, chunk_size)) {
         if (indices.size() > numeric_limits<uint32_t>::max()) {
             throw std::overflow_error("Chunk index exceeds uint32");
         }
@@ -251,6 +248,7 @@ vector<uint32_t> split_and_store_file(const fs::path& source_path, const fs::pat
         store_chunk(storage_dir, file_id, index, data);
         indices.push_back(index);
     }
+    return indices;
 }
 
 fs::path assemble_file(const fs::path& storage_dir, const Digest& file_id, uint64_t chunk_count,
@@ -266,6 +264,7 @@ fs::path assemble_file(const fs::path& storage_dir, const Digest& file_id, uint6
         read_and_hash(input, hash, &output);
     }
     output.close();
+    // Make the final file visible only after its digest matches.
     if (hash.finish() != file_id) {
         throw invalid_argument("Reassembled file SHA-256 does not match file_id");
     }
