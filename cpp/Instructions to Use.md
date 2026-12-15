@@ -21,6 +21,36 @@ powershell.exe -NoProfile -STA -File .\cpp\run_gui.ps1
 
 If the build reports missing C++17 headers, pass the full path to a compatible compiler, for example `.\cpp\build.ps1 -Compiler 'C:\Strawberry\c\bin\g++.exe'`. Rebuild after closing any running copy of the peer executable.
 
+### Start or join a GUI network
+
+- To start a group, choose a **Local UDP port**, leave **Entry peer IPv4:port** empty, and click **Start / Join**.
+- To test locally, launch a second window with the same command. Use local port `5001` and entry endpoint `127.0.0.1:5000` if your first window is listening on port `5000`. Each additional window needs a different local port.
+- The **Connection** panel displays your own IPv4 address and port under **Local endpoint**. Use **Copy local endpoint** to share it. If it shows a loopback address, use the **LAN test** sidebar to select a reachable LAN address.
+- To leave, click **Disconnect** or close the window.
+
+#### Join through any running peer in the GUI
+
+Use the IPv4 address and UDP port of any active member. The original peer can leave while the other peers continue to accept joiners. [Find and share an entry endpoint](JOIN_EXISTING_PEER.md)
+
+### GUI chat and file sharing
+
+- **Network-wide chat.** Type a message and press Enter or click **Send**. The **Chat** tab shows sent and received messages. Connection notices, file updates, and errors appear in **Activity**.
+- **Direct message.** Open **Peers**, select a recipient, and click **Message selected peer**.
+
+#### Send messages to a named GUI group
+
+Open **Groups → New group**, name the group, and select recipients. Open **Chat** and select a group under **Chat with** to address the composer to that group. Select **Everyone** to return to network-wide chat. Use **Edit members** and **Delete** on the **Groups** tab to manage your lists.
+
+#### Share and download a file in the GUI
+
+Click **Share file** and pick a file to index. On another peer, open **Files**, refresh if needed, select the file, and click **Download selected file**. Choose a new destination filename. The activity panel reports when the peer verifies the completed file.
+
+### Test the GUI across computers
+
+Open the **LAN test** sidebar on each computer. Select the IPv4 address of the adapter on the shared LAN. Start the first peer with the entry field empty, then use **Copy my endpoint** and share the address with the joining computers. They paste it into **Entry peer IPv4:port** and click **Start / Join LAN**.
+
+Click **Send LAN test message** on each computer and confirm the message appears on the others. You can then share and download a file over the same connection.
+
 ## Quick start
 
 ### Build
