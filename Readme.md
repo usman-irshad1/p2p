@@ -11,6 +11,14 @@ A Windows C++17 peer application for discovering peers, exchanging reliable grou
 
 [See the illustrated GUI walkthrough](cpp/Instructions%20to%20Use.md#start-or-join-a-gui-network)
 
+## Four-computer manual LAN test
+
+**Passed.** The project team completed the manual LAN test with four separate computers running the C++ peer. The recorded performance measurements and source-crash recovery checks come from the separate localhost suite.
+
+[Repeat the manual LAN test in the GUI](cpp/Instructions%20to%20Use.md#test-the-gui-across-computers) or [follow the four-computer CLI walkthrough](cpp/Instructions%20to%20Use.md#manual-four-computer-lan-walkthrough).
+
+[Final engineering report (PDF)](evidence/Peer%20Pressure%20-%20Final%20Engineering%20Report.pdf)
+
 ## Messaging features
 
 - **Network-wide chat** delivers messages to the active peers in the network.
