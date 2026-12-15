@@ -948,6 +948,10 @@ void run(const Options& options) {
         diag::trace("P2P_TEST_ASSIGNED_ID:", state.id);
         cout << "Started as the first peer with ID " << state.id << '\n';
     }
+    char local_ipv4[INET_ADDRSTRLEN]{};
+    if (inet_ntop(AF_INET, &state.advertised.sin_addr, local_ipv4, sizeof(local_ipv4))) {
+        cout << "Local endpoint: " << local_ipv4 << ':' << options.port << '\n';
+    }
     cout << "Peer is running on port " << options.port << '\n';
     // This reader can stay blocked on stdin during shutdown. Its queue outlives run().
     const auto input = std::make_shared<TerminalInput>();
