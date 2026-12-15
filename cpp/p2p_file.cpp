@@ -517,7 +517,10 @@ void print_active_peers(const Membership& state) {
         return;
     }
     for (const auto& [id, peer] : state.peers) {
-        cout << "Peer " << id << " (UDP port " << ntohs(peer.address.sin_port) << ")\n";
+        char ip[INET_ADDRSTRLEN]{};
+        const auto* address = inet_ntop(AF_INET, &peer.address.sin_addr, ip, sizeof(ip));
+        cout << "Peer " << id << " (UDP port " << ntohs(peer.address.sin_port) << ")"
+             << " IPv4 " << (address ? address : "unavailable") << '\n';
     }
 }
 
