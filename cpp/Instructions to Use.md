@@ -51,6 +51,8 @@ Start the bootstrap in terminal 1. Run one join command in each remaining termin
 
 ### Join through any running peer
 
+[Find an existing peer's IP and port and test the join](JOIN_EXISTING_PEER.md).
+
 If you know the IPv4 address and UDP port of any peer that has already joined the group, use that peer as your entry point. For example, enter this from the C++ folder to join via the peer on port 5001.
 
 ```powershell
