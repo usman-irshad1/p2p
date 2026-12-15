@@ -2,6 +2,25 @@
 
 Follow this guide to build and run the Windows C++ peer. See the [project README](../Readme.md) for the protocol, implementation, and dependencies.
 
+## Build and launch the GUI
+
+Open Windows PowerShell with Git and a MinGW-w64 C++17 compiler installed.
+
+```powershell
+Set-Location $env:USERPROFILE
+git clone https://github.com/usman-irshad1/p2p.git peer-pressure
+Set-Location .\peer-pressure
+```
+
+From the repository root in Windows PowerShell, build with a MinGW-w64 compiler that supports C++17, then launch Peer Pressure:
+
+```powershell
+.\cpp\build.ps1
+powershell.exe -NoProfile -STA -File .\cpp\run_gui.ps1
+```
+
+If the build reports missing C++17 headers, pass the full path to a compatible compiler, for example `.\cpp\build.ps1 -Compiler 'C:\Strawberry\c\bin\g++.exe'`. Rebuild after closing any running copy of the peer executable.
+
 ## Quick start
 
 ### Build
