@@ -3,6 +3,8 @@
 A Windows C++17 peer application for discovering peers, exchanging reliable group and direct chat, and sharing files across multiple computers. New peers can join through any active member whose reachable IPv4 address and UDP port they know. The contacted peer provides the membership list, and peers send chat and file data directly to one another. See [Join through any running peer](cpp/Instructions%20to%20Use.md#join-through-any-running-peer) for the command.
 
 - [Instructions to Run](cpp/Instructions%20to%20Use.md) — build the peer and follow the illustrated localhost and LAN walkthroughs.
+- [Launch Peer Pressure](cpp/Instructions%20to%20Use.md#build-and-launch-the-gui) — run the Windows desktop app from a fresh clone.
+- [Windows GUI and CLI Walkthroughs (PDF)](evidence/Peer%20Pressure%20-%20Windows%20GUI%20and%20CLI%20Walkthroughs.pdf) — follow either illustrated guide from setup through download verification.
 - [C++ Project Report](PROJECT_REPORT.md) — read the design, verification results, and measured download and failover timings.
 
 ## Messaging features
