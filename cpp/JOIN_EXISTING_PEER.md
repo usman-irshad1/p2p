@@ -2,6 +2,10 @@
 
 A new peer can join through any reachable peer already in the group. Ask that person for their IPv4 address and the UDP port shown in their peer terminal.
 
+## Join in Peer Pressure
+
+On a connected computer, use **Copy local endpoint** in Connection or **Copy my endpoint** in LAN test. Share the IPv4 address and UDP port. On the joining computer, enter that endpoint in **Entry peer IPv4:port** and start the peer. See the [desktop connection steps](Instructions%20to%20Use.md#start-or-join-a-gui-network).
+
 ## Find the address and port
 
 On the computer with the running peer, open a second PowerShell window and run:
