@@ -28,28 +28,66 @@ If the build reports missing C++17 headers, pass the full path to a compatible c
 - The **Connection** panel displays your own IPv4 address and port under **Local endpoint**. Use **Copy local endpoint** to share it. If it shows a loopback address, use the **LAN test** sidebar to select a reachable LAN address.
 - To leave, click **Disconnect** or close the window.
 
+![A local peer joins on port 5001 through port 5000](images/gui/connect.png)
+
+![The first peer lists the joining peer with its IPv4 address and UDP port](images/gui/peer-list.png)
+
 #### Join through any running peer in the GUI
 
 Use the IPv4 address and UDP port of any active member. The original peer can leave while the other peers continue to accept joiners. [Find and share an entry endpoint](JOIN_EXISTING_PEER.md)
+
+![A third peer joins through port 5001 and discovers the other peers](images/gui/join-through-peer.png)
+
+![Activity log for another peer joining through port 5001](images/gui/late-join.png)
 
 ### GUI chat and file sharing
 
 - **Network-wide chat.** Type a message and press Enter or click **Send**. The **Chat** tab shows sent and received messages. Connection notices, file updates, and errors appear in **Activity**.
 - **Direct message.** Open **Peers**, select a recipient, and click **Message selected peer**.
 
+![A peer sends a message to Everyone](images/gui/broadcast-sent.png)
+
+![Another peer receives the broadcast in Chat](images/gui/broadcast-received.png)
+
 #### Send messages to a named GUI group
 
 Open **Groups → New group**, name the group, and select recipients. Open **Chat** and select a group under **Chat with** to address the composer to that group. Select **Everyone** to return to network-wide chat. Use **Edit members** and **Delete** on the **Groups** tab to manage your lists.
 
+![Group_Testing is listed with two recipients](images/gui/groups-list.png)
+
+![Group editor with two selected recipients and one unchecked peer](images/gui/group-members.png)
+
+![A selected peer sees the Group_Testing message](images/gui/group-received.png)
+
 #### Share and download a file in the GUI
 
 Click **Share file** and pick a file to index. On another peer, open **Files**, refresh if needed, select the file, and click **Download selected file**. Choose a new destination filename. The activity panel reports when the peer verifies the completed file.
+
+![The Share file dialog with a local presentation selected](images/gui/choose-file.png)
+
+![The Files tab lists the presentation, its size, and its chunk count](images/gui/file-catalog.png)
+
+![The receiving peer chooses a download destination](images/gui/save-file.png)
+
+![Activity shows chunk owners and the download request](images/gui/download-request.png)
+
+![Activity confirms the downloaded presentation was verified](images/gui/verified-download.png)
+
+![The Download by ID dialog accepts the full file ID](images/gui/download-by-id.png)
+
+![The save dialog for a download requested by ID](images/gui/save-by-id.png)
+
+![Activity records the second download request](images/gui/second-request.png)
+
+![Activity confirms the second downloaded file was verified](images/gui/verified-by-id.png)
 
 ### Test the GUI across computers
 
 Open the **LAN test** sidebar on each computer. Select the IPv4 address of the adapter on the shared LAN. Start the first peer with the entry field empty, then use **Copy my endpoint** and share the address with the joining computers. They paste it into **Entry peer IPv4:port** and click **Start / Join LAN**.
 
 Click **Send LAN test message** on each computer and confirm the message appears on the others. You can then share and download a file over the same connection.
+
+![The manual LAN test sidebar with the Wi-Fi adapter selected](images/gui/lan-test.png)
 
 ## Quick start
 

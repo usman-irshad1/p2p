@@ -7,6 +7,10 @@ A Windows C++17 peer application for discovering peers, exchanging reliable grou
 - [Windows GUI and CLI Walkthroughs (PDF)](evidence/Peer%20Pressure%20-%20Windows%20GUI%20and%20CLI%20Walkthroughs.pdf) — follow either illustrated guide from setup through download verification.
 - [C++ Project Report](PROJECT_REPORT.md) — read the design, verification results, and measured download and failover timings.
 
+![Peer Pressure GUI showing connected peers and their endpoints](cpp/images/gui/peer-list.png)
+
+[See the illustrated GUI walkthrough](cpp/Instructions%20to%20Use.md#start-or-join-a-gui-network)
+
 ## Messaging features
 
 - **Network-wide chat** delivers messages to the active peers in the network.
